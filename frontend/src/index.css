@@ -84,6 +84,15 @@ body {
   align-items: start;
 }
 
+.results-col {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 860px;
+  margin: 0 auto;
+  width: 100%;
+}
+
 @media (max-width: 1080px) {
   .main-grid { grid-template-columns: 1fr; }
 }

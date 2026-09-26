@@ -139,6 +139,10 @@ type Service struct {
 	Tiles       *terrain.Fetcher
 	Jev         *jev.Client
 	UseJev      bool
+	// JevMode selects the decision strategy: "loop" (iterative JEV-driven
+	// rounds, final probability is all-JEV) or "chain" (fixed 3-stage
+	// chain blended 70/30 with the physical model).
+	JevMode string
 
 	mu    sync.Mutex
 	cache map[string]*Result
@@ -293,7 +297,12 @@ func (s *Service) Analyze(ctx context.Context, loc LocationInfo) (*Result, error
 		MissingInputs: missingInputs(dq),
 	}
 
-	out := runJevChain(ctx, s, jevState, hr.Timeline)
+	out := JevOut{}
+	if s.JevMode == "chain" {
+		out = runJevChain(ctx, s, jevState, hr.Timeline)
+	} else {
+		out = runJevLoop(ctx, s, jevState, hr.Timeline)
+	}
 
 	res := &Result{
 		ID: s.nextID(), CreatedAt: time.Now().UTC(),
@@ -329,14 +338,22 @@ func (s *Service) Analyze(ctx context.Context, loc LocationInfo) (*Result, error
 		res.Location.Timezone = fc.Timezone
 	}
 
-	// Blend the final-stage Jev probability with the physical model, then
-	// derive severity from the FINAL blended probability so the ring, the
-	// badge and the number always agree. The physical model dominates (70/30)
-	// because Jev sampling varies between runs; Jev still steers urgency,
-	// action and confidence.
+	// Blend the final JEV probability with the physical model, then derive
+	// severity from the FINAL probability so the ring, the badge and the
+	// number always agree.
+	//
+	// chain mode: the physical model dominates (70/30) because JEV sampling
+	// varies between runs; JEV still steers urgency, action and confidence.
+	//
+	// loop mode: the probability is entirely JEV's — the iterative rounds
+	// with re-sample aggregation are what tame the variance instead.
 	if out.Available {
 		if a, ok := out.Answers["flood_likely"]; ok && a.Noul > 0 {
-			res.FinalProbability = 0.7*finalP + 0.3*a.Noul
+			if s.JevMode == "chain" {
+				res.FinalProbability = 0.7*finalP + 0.3*a.Noul
+			} else {
+				res.FinalProbability = a.Noul
+			}
 		}
 	}
 	res.Severity = severityFor(depth3, res.FinalProbability)

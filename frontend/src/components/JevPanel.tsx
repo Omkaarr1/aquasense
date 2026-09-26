@@ -15,12 +15,22 @@ const LABELS: Record<string, string> = {
   timing: 'Timing',
   exposure: 'Exposure',
   recommended_action: 'Recommended action',
+  examine_next: 'Examine next',
+  runoff_exceeds_drainage: 'Runoff exceeds drainage',
+  intensity_spike_threat: 'Intensity spike threat',
+  bank_overflow_likely: 'Bank overflow likely',
+  inundation_connectivity: 'Floodplain connectivity',
+  terrain_trap_likely: 'Terrain traps water',
+  drainage_sufficient: 'Drainage sufficient',
+  onset_within_6h: 'Onset within 6h',
+  onset_within_24h: 'Onset within 24h',
 }
 
 const STAGE_HINTS: Record<string, string> = {
   'Situation assessment': 'What is driving the risk?',
-  'Impact analysis': 'Given stage 1 — how bad, how exposed, when?',
-  'Final synthesis': 'Reconciles stages + physical model into the final call',
+  'Impact analysis': 'Impact deep-dive — JEV picks what to examine next',
+  'Final synthesis': 'Reconciles all rounds into the final call',
+  'Focused deep-dive': 'Follow-up on the factor JEV flagged as most uncertain',
 }
 
 type Tab = 'chain' | 'json'

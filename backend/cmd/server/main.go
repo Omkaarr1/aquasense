@@ -25,10 +25,11 @@ func main() {
 		jev.New(cfg.CmdAPIKey),
 		cfg.CmdAPIKey != "",
 	)
+	svc.JevMode = cfg.JevMode
 
 	srv := api.New(svc, weather.NewGeocoder())
 	addr := ":" + cfg.Port
-	log.Printf("flood predictor serving on %s (jev: %v, embedded frontend: yes)", addr, cfg.CmdAPIKey != "")
+	log.Printf("flood predictor serving on %s (jev: %v, mode: %s, embedded frontend: yes)", addr, cfg.CmdAPIKey != "", cfg.JevMode)
 	if err := http.ListenAndServe(addr, srv.Router(cfg.FrontendURL, web.Dist())); err != nil {
 		log.Fatalf("server error: %v", err)
 	}

@@ -20,6 +20,7 @@ func main() {
 	name := flag.String("name", "Selected location", "place name")
 	lat := flag.Float64("lat", 19.0760, "latitude")
 	lon := flag.Float64("lon", 72.8777, "longitude")
+	mode := flag.String("mode", "loop", "jev decision mode: loop | chain")
 	flag.Parse()
 
 	cfg := config.Load()
@@ -32,6 +33,7 @@ func main() {
 		jev.New(cfg.CmdAPIKey),
 		cfg.CmdAPIKey != "",
 	)
+	svc.JevMode = *mode
 	res, err := svc.Analyze(context.Background(), analysis.LocationInfo{
 		Name: *name, Lat: *lat, Lon: *lon,
 	})

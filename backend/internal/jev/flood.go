@@ -187,6 +187,116 @@ func Stage2Questions() map[string]Question {
 	}
 }
 
+// DeepDiveQuestions — iterative loop round 2: impact questions plus a
+// meta-question in which JEV itself chooses which factor deserves a
+// dedicated follow-up round.
+func DeepDiveQuestions() map[string]Question {
+	return map[string]Question{
+		"inundation_likelihood": {
+			Type: "noul",
+			Instructions: "Given the situation assessment (prior_answers), what is the probability that water depth exceeds 15 cm at this location within the horizon? " +
+				"For river-driven situations on major rivers, overbank flow typically inundates low-lying connected areas even when the local grid shows no standing water yet.",
+		},
+		"timing": {
+			Type:         "choice",
+			Instructions: "When is the risk expected to materialize?",
+			Criteria: map[string]string{
+				"already":      "flooding is occurring now",
+				"within_6h":    "expected within 6 hours",
+				"within_24h":   "expected within 24 hours",
+				"beyond_24h":   "later than 24 hours",
+				"not_expected": "no flooding expected in this horizon",
+			},
+		},
+		"exposure": {
+			Type:         "score",
+			Instructions: "How exposed is this area to the identified driver (hydraulically connected to the river, in the rainfall footprint)?",
+			Criteria:     []string{"Sheltered", "Partly exposed", "Exposed", "Directly in the impact path"},
+		},
+		"examine_next": {
+			Type: "choice",
+			Instructions: "META: which single factor is most uncertain or most likely to change your final answer? " +
+				"The next round will ask focused questions about the factor you pick.",
+			Criteria: map[string]string{
+				"rain_runoff":      "rainfall accumulation/intensity vs runoff generation is unclear",
+				"river_discharge":  "river capacity utilization and overbank likelihood is unclear",
+				"terrain_drainage": "terrain trapping and drainage capacity is unclear",
+				"timing_onset":     "when the risk materializes is unclear",
+				"none":             "evidence is sufficient, no follow-up needed",
+			},
+		},
+	}
+}
+
+// FocusQuestions returns the focused follow-up batch for the factor JEV
+// selected in the examine_next meta-question. Returns nil when nothing
+// needs a follow-up.
+func FocusQuestions(focus string) map[string]Question {
+	switch focus {
+	case "rain_runoff":
+		return map[string]Question{
+			"runoff_exceeds_drainage": {
+				Type:         "noul",
+				Instructions: "Will the generated runoff (peak_runoff_mm_h, total_runoff_mm) exceed the local drainage capacity within the horizon?",
+			},
+			"intensity_spike_threat": {
+				Type:         "noul",
+				Instructions: "Does the forecast contain an intensity spike (rain_max_intensity_mm_h) capable of overwhelming drainage even briefly?",
+			},
+		}
+	case "river_discharge":
+		return map[string]Question{
+			"bank_overflow_likely": {
+				Type: "noul",
+				Instructions: "Will the river exceed its banks near this location? Weigh river_capacity_utilization (ensemble-max vs 95th-percentile), " +
+					"river_scale, and river_spate_days (persistence of above-median discharge).",
+			},
+			"inundation_connectivity": {
+				Type:         "noul",
+				Instructions: "If the river overflows, is this location hydraulically connected to the flooded channel (low-lying, near floodplain)?",
+			},
+		}
+	case "terrain_drainage":
+		return map[string]Question{
+			"terrain_trap_likely": {
+				Type:         "noul",
+				Instructions: "Given terrain_low_point_score, depression_fraction and mean_slope, will water accumulate and persist at this location rather than drain away?",
+			},
+			"drainage_sufficient": {
+				Type:         "noul",
+				Instructions: "Is the implied drainage capacity sufficient for the expected water input (rain + river) at this location?",
+			},
+		}
+	case "timing_onset":
+		return map[string]Question{
+			"onset_within_6h": {
+				Type:         "noul",
+				Instructions: "Given the timeline and current rain/river state, is flooding above 15 cm likely to begin within 6 hours?",
+			},
+			"onset_within_24h": {
+				Type:         "noul",
+				Instructions: "Is flooding above 15 cm likely to begin within 24 hours (but after 6)?",
+			},
+		}
+	default:
+		return nil
+	}
+}
+
+// ProbabilityQuestion is the single re-sampleable final probability. It is
+// asked several times in the loop's synthesis round and averaged to tame
+// sampling variance.
+func ProbabilityQuestion() map[string]Question {
+	return map[string]Question{
+		"flood_likely": {
+			Type: "noul",
+			Instructions: "FINAL CALIBRATED PROBABILITY: considering the situation assessment, the impact analysis, any focused follow-up, and the physical model's " +
+				"own probability timeline (physical_model), what is the overall probability of flooding above 15 cm within the horizon? " +
+				"Reconcile the evidence: when signals disagree, trust the driver with the strongest, most persistent evidence.",
+		},
+	}
+}
+
 // Stage3Questions — final synthesis: the calibrated decision.
 func Stage3Questions() map[string]Question {
 	return map[string]Question{

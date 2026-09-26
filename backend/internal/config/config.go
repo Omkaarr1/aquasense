@@ -10,6 +10,7 @@ type Config struct {
 	CmdAPIKey   string
 	Port        string
 	FrontendURL string
+	JevMode     string // loop | chain
 }
 
 func Load() Config {
@@ -18,6 +19,10 @@ func Load() Config {
 		CmdAPIKey:   os.Getenv("CMD_API_KEY"),
 		Port:        envOr("PORT", "8080"),
 		FrontendURL: envOr("FRONTEND_URL", "http://localhost:5173"),
+		JevMode:     envOr("JEV_MODE", "loop"),
+	}
+	if cfg.JevMode != "chain" {
+		cfg.JevMode = "loop"
 	}
 	return cfg
 }
