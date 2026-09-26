@@ -14,6 +14,9 @@ backend/web/dist/
 *.log
 npm-debug.log*
 
+# Local tool state
+.commandcode/
+
 # OS / editor
 .DS_Store
 Thumbs.db
