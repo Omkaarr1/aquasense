@@ -1,0 +1,220 @@
+package jev
+
+import (
+	"encoding/json"
+)
+
+// FloodState is the compact derived physical state sent to Jev (plan §22-24).
+// Only decision-relevant features — never raw data.
+type FloodState struct {
+	Location          string  `json:"location"`
+	HorizonHours      float64 `json:"horizon_hours"`
+	Rain1hMM          float64 `json:"rain_1h_mm"`
+	Rain24hMM         float64 `json:"rain_24h_mm"`
+	RainMaxIntensity  float64 `json:"rain_max_intensity_mm_h"`
+	RainForecastTotal float64 `json:"rain_forecast_total_mm"`
+	ForecastTrend     string  `json:"forecast_trend"` // increasing|steady|decreasing
+	SoilSaturation    float64 `json:"soil_saturation"`
+	PeakRunoffMMH     float64 `json:"peak_runoff_mm_h"`
+	TotalRunoffMM     float64 `json:"total_runoff_mm"`
+	RiverAvailable    bool    `json:"river_available"`
+	RiverUtilization  float64 `json:"river_capacity_utilization"`
+	RiverScale        string  `json:"river_scale"` // major_river|river|stream|local_drainage
+	RiverPeakQ        float64 `json:"river_peak_forecast_q_m3s"`
+	RiverP95Q         float64 `json:"river_p95_discharge_m3s"`
+	RiverSpateDays    int     `json:"river_spate_days"` // last 14 days above 1.3x median
+	TerrainRisk       float64 `json:"terrain_low_point_score"`
+	MeanSlope         float64 `json:"mean_slope"`
+	ExpectedDepthM    float64 `json:"expected_depth_m"`
+	MaxDepthM         float64 `json:"max_depth_m"`
+	AffectedFraction  float64 `json:"affected_area_fraction"`
+	TimeToThresholdH  float64 `json:"time_to_threshold_h"`
+	ModelProbability  float64 `json:"physical_model_probability"`
+	DataQuality       string  `json:"data_quality"` // good|partial|poor
+	MissingInputs     []string `json:"missing_inputs,omitempty"`
+}
+
+// FloodQuestions returns the standard decision questions for flood risk.
+func FloodQuestions() map[string]Question {
+	return map[string]Question{
+		"flood_likely": {
+			Type: "noul",
+			Instructions: "Will this location experience flooding above the defined threshold (water depth > 15 cm) within the stated horizon? " +
+				"Weigh the river signal strongly: for a major river, a forecast discharge far above its 95th-percentile level (river_capacity_utilization > 1.5) " +
+				"means overbank flow and inundation of nearby low-lying areas is likely, even when the local grid shows no standing water.",
+			Criteria: map[string]string{
+				"true":  "river overbank flow likely to inundate the area, or local runoff/drainage exceeds capacity",
+				"false": "river stays within banks and local drainage handles the rainfall",
+			},
+		},
+		"severity": {
+			Type:         "choice",
+			Instructions: "What is the flood severity class for this location?",
+			Criteria: map[string]string{
+				"none":     "no significant risk",
+				"low":      "minor water accumulation, below ~15 cm",
+				"moderate": "nuisance flooding 15-30 cm, drainage overwhelmed",
+				"high":     "significant flooding 30-60 cm, roads impassable",
+				"critical": "severe flooding > 60 cm, danger to life and property",
+			},
+		},
+		"mechanism": {
+			Type:         "choice",
+			Instructions: "What is the dominant flood mechanism?",
+			Criteria: map[string]string{
+				"pluvial": "rainfall exceeds local drainage/infiltration capacity",
+				"fluvial": "river or stream exceeds channel capacity",
+				"flash":   "intense rainfall and rapid runoff on steep terrain",
+				"compound": "multiple mechanisms simultaneously",
+				"none":    "no flooding expected",
+			},
+		},
+		"alert_urgency": {
+			Type:         "score",
+			Instructions: "What operational alert urgency does this state warrant?",
+			Criteria:     []string{"Normal", "Watch", "Elevated", "High", "Critical"},
+		},
+		"confidence": {
+			Type:         "score",
+			Instructions: "How reliable is the prediction given the data quality and coverage?",
+			Criteria:     []string{"Low", "Moderate", "High"},
+		},
+	}
+}
+
+// BuildRequest assembles the single-shot System One request (kept for
+// compatibility and tests).
+func BuildRequest(state FloodState) Request {
+	return Request{
+		Model:     Model,
+		State:     marshalState(state),
+		Questions: FloodQuestions(),
+	}
+}
+
+// mergeState serializes the base state plus stage-specific context
+// (previous stages' answers, the physical timeline, etc.) into one JSON state.
+func mergeState(base FloodState, extras map[string]any) string {
+	root := map[string]any{}
+	if b, err := json.Marshal(base); err == nil {
+		_ = json.Unmarshal(b, &root)
+	}
+	for k, v := range extras {
+		root[k] = v
+	}
+	b, err := json.Marshal(root)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
+// BuildStageRequest assembles a System One request for one stage of the
+// decision chain, embedding prior-stage context into the state.
+func BuildStageRequest(base FloodState, extras map[string]any, questions map[string]Question) Request {
+	return Request{
+		Model:     Model,
+		State:     mergeState(base, extras),
+		Questions: questions,
+	}
+}
+
+// Stage1Questions — situation assessment: what is driving the risk?
+func Stage1Questions() map[string]Question {
+	return map[string]Question{
+		"rain_threat": {
+			Type:         "noul",
+			Instructions: "Does the rainfall alone (accumulation, intensity, trend, soil saturation) threaten to exceed local drainage and infiltration capacity?",
+		},
+		"river_threat": {
+			Type: "noul",
+			Instructions: "Does the river signal indicate likely overbank flow near this location? " +
+				"Consider river_capacity_utilization (forecast ensemble-max vs 95th-percentile discharge), river_scale, and river_spate_days (persistence).",
+		},
+		"terrain_vulnerability": {
+			Type:         "score",
+			Instructions: "How vulnerable is the terrain to flooding (low-lying depressions, flatness, drainage)?",
+			Criteria:     []string{"Robust", "Moderate", "Vulnerable", "Highly vulnerable"},
+		},
+		"dominant_situation": {
+			Type:         "choice",
+			Instructions: "What is the dominant driver of the current flood risk?",
+			Criteria: map[string]string{
+				"rain_driven":  "local rainfall overwhelming drainage/infiltration",
+				"river_driven": "upstream river discharge and overbank flow",
+				"both":         "rainfall and river signals compound each other",
+				"neither":      "no significant driver present",
+			},
+		},
+	}
+}
+
+// Stage2Questions — conditional deep-dive on impact and timing.
+func Stage2Questions() map[string]Question {
+	return map[string]Question{
+		"inundation_likelihood": {
+			Type: "noul",
+			Instructions: "Given the stage-1 situation assessment (in stage1_assessment), what is the probability that water depth exceeds 15 cm at this location within the horizon? " +
+				"For river-driven situations on major rivers, overbank flow typically inundates low-lying connected areas even when the local grid shows no standing water yet.",
+		},
+		"severity": {
+			Type:         "choice",
+			Instructions: "What flood severity should the public be warned about?",
+			Criteria: map[string]string{
+				"none":     "no significant risk",
+				"low":      "minor accumulation below ~15 cm",
+				"moderate": "15-30 cm, drainage overwhelmed",
+				"high":     "30-60 cm, roads impassable",
+				"critical": "> 60 cm, danger to life and property",
+			},
+		},
+		"timing": {
+			Type:         "choice",
+			Instructions: "When is the risk expected to materialize?",
+			Criteria: map[string]string{
+				"already":     "flooding is occurring now",
+				"within_6h":   "expected within 6 hours",
+				"within_24h":  "expected within 24 hours",
+				"beyond_24h":  "later than 24 hours",
+				"not_expected": "no flooding expected in this horizon",
+			},
+		},
+		"exposure": {
+			Type:         "score",
+			Instructions: "How exposed is this area to the identified driver (hydraulically connected to the river, in the rainfall footprint)?",
+			Criteria:     []string{"Sheltered", "Partly exposed", "Exposed", "Directly in the impact path"},
+		},
+	}
+}
+
+// Stage3Questions — final synthesis: the calibrated decision.
+func Stage3Questions() map[string]Question {
+	return map[string]Question{
+		"flood_likely": {
+			Type: "noul",
+			Instructions: "FINAL CALIBRATED PROBABILITY: considering the stage-1 situation assessment, the stage-2 impact analysis, and the physical model's own " +
+				"probability timeline (physical_model), what is the overall probability of flooding above 15 cm within the horizon? " +
+				"Reconcile the stages: when they disagree, trust the driver with the strongest, most persistent evidence.",
+		},
+		"alert_urgency": {
+			Type:         "score",
+			Instructions: "What operational alert urgency should be issued right now?",
+			Criteria:     []string{"Normal", "Watch", "Elevated", "High", "Critical"},
+		},
+		"recommended_action": {
+			Type:         "choice",
+			Instructions: "What should operators do?",
+			Criteria: map[string]string{
+				"monitor": "keep watching, no action needed",
+				"prepare": "pre-position resources, brief teams",
+				"act_now": "issue public warnings, close risky roads",
+				"escalate": "activate emergency response and evacuation",
+			},
+		},
+		"confidence": {
+			Type:         "score",
+			Instructions: "How reliable is this final assessment given data quality and stage agreement?",
+			Criteria:     []string{"Low", "Moderate", "High"},
+		},
+	}
+}
