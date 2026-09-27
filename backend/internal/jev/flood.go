@@ -32,6 +32,19 @@ type FloodState struct {
 	ModelProbability  float64 `json:"physical_model_probability"`
 	DataQuality       string  `json:"data_quality"` // good|partial|poor
 	MissingInputs     []string `json:"missing_inputs,omitempty"`
+
+	// Observed (not forecast) rainfall over the last 24h.
+	ObservedRain24h float64 `json:"observed_rain_24h_mm"`
+	// ImperviousFraction: modelled impervious cover used by the physical
+	// engine (built-up estimate or population proxy).
+	ImperviousFraction float64 `json:"impervious_fraction"`
+	// BuiltUpFraction: measured built-up density from satellite imagery
+	// when available.
+	BuiltUpFraction float64  `json:"built_up_fraction,omitempty"`
+	BuiltUpSource   string   `json:"built_up_source,omitempty"`
+	// FactorOptions: the physical model's contributing-factor names, offered
+	// to JEV for the dominant_factor choice in the synthesis stage.
+	FactorOptions []string `json:"factor_options,omitempty"`
 }
 
 // FloodQuestions returns the standard decision questions for flood risk.
@@ -168,6 +181,18 @@ func Stage2Questions() map[string]Question {
 				"critical": "> 60 cm, danger to life and property",
 			},
 		},
+		"mechanism": {
+			Type: "choice",
+			Instructions: "What is the dominant flood mechanism for this situation? " +
+				"Consider the drivers identified in the stage-1 assessment, the terrain, and the river signal.",
+			Criteria: map[string]string{
+				"pluvial":  "rainfall exceeds local drainage/infiltration capacity",
+				"fluvial":  "river or stream exceeds channel capacity",
+				"flash":    "intense rainfall and rapid runoff on steep terrain",
+				"compound": "multiple mechanisms simultaneously",
+				"none":     "no flooding expected",
+			},
+		},
 		"timing": {
 			Type:         "choice",
 			Instructions: "When is the risk expected to materialize?",
@@ -196,6 +221,29 @@ func DeepDiveQuestions() map[string]Question {
 			Type: "noul",
 			Instructions: "Given the situation assessment (prior_answers), what is the probability that water depth exceeds 15 cm at this location within the horizon? " +
 				"For river-driven situations on major rivers, overbank flow typically inundates low-lying connected areas even when the local grid shows no standing water yet.",
+		},
+		"severity": {
+			Type:         "choice",
+			Instructions: "What flood severity should the public be warned about?",
+			Criteria: map[string]string{
+				"none":     "no significant risk",
+				"low":      "minor accumulation below ~15 cm",
+				"moderate": "15-30 cm, drainage overwhelmed",
+				"high":     "30-60 cm, roads impassable",
+				"critical": "> 60 cm, danger to life and property",
+			},
+		},
+		"mechanism": {
+			Type: "choice",
+			Instructions: "What is the dominant flood mechanism for this situation? " +
+				"Consider the drivers identified in the situation assessment, the terrain, and the river signal.",
+			Criteria: map[string]string{
+				"pluvial":  "rainfall exceeds local drainage/infiltration capacity",
+				"fluvial":  "river or stream exceeds channel capacity",
+				"flash":    "intense rainfall and rapid runoff on steep terrain",
+				"compound": "multiple mechanisms simultaneously",
+				"none":     "no flooding expected",
+			},
 		},
 		"timing": {
 			Type:         "choice",
@@ -297,9 +345,27 @@ func ProbabilityQuestion() map[string]Question {
 	}
 }
 
-// Stage3Questions — final synthesis: the calibrated decision.
-func Stage3Questions() map[string]Question {
-	return map[string]Question{
+// FactorKey slugs a factor name into a choice-criteria key.
+func FactorKey(name string) string {
+	out := make([]rune, 0, len(name))
+	for _, r := range name {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			out = append(out, r+('a'-'A'))
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			out = append(out, r)
+		default:
+			out = append(out, '_')
+		}
+	}
+	return string(out)
+}
+
+// Stage3Questions — final synthesis: the calibrated decision. When
+// factorOptions is non-empty, a dominant_factor question lets JEV pick the
+// single most contributing factor among the physical model's candidates.
+func Stage3Questions(factorOptions []string) map[string]Question {
+	qs := map[string]Question{
 		"flood_likely": {
 			Type: "noul",
 			Instructions: "FINAL CALIBRATED PROBABILITY: considering the stage-1 situation assessment, the stage-2 impact analysis, and the physical model's own " +
@@ -327,4 +393,17 @@ func Stage3Questions() map[string]Question {
 			Criteria:     []string{"Low", "Moderate", "High"},
 		},
 	}
+	if len(factorOptions) > 0 {
+		criteria := map[string]string{}
+		for _, f := range factorOptions {
+			criteria[FactorKey(f)] = f
+		}
+		qs["dominant_factor"] = Question{
+			Type: "choice",
+			Instructions: "Which SINGLE factor contributes most to the current flood risk at this location? " +
+				"Choose exactly one from the factor_options offered in the state.",
+			Criteria: criteria,
+		}
+	}
+	return qs
 }

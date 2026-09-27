@@ -11,6 +11,9 @@ type Config struct {
 	Port        string
 	FrontendURL string
 	JevMode     string // loop | chain
+	// CalibrationPath points to a calibration.json produced by cmd/eval.
+	// Empty/absent file = uncalibrated (raw model probabilities).
+	CalibrationPath string
 }
 
 func Load() Config {
@@ -20,6 +23,7 @@ func Load() Config {
 		Port:        envOr("PORT", "8080"),
 		FrontendURL: envOr("FRONTEND_URL", "http://localhost:5173"),
 		JevMode:     envOr("JEV_MODE", "loop"),
+		CalibrationPath: os.Getenv("CALIBRATION_PATH"),
 	}
 	if cfg.JevMode != "chain" {
 		cfg.JevMode = "loop"

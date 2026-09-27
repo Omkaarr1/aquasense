@@ -17,21 +17,26 @@ type Forecast struct {
 	Longitude     float64   `json:"longitude"`
 	Timezone      string    `json:"timezone"`
 	HourlyTime    []string  `json:"-"`
-	Precipitation []float64 `json:"-"` // mm per hour
+	Precipitation []float64 `json:"-"` // mm per hour, FUTURE hours only (starts at current hour)
 	Rain          []float64 `json:"-"`
 	Showers       []float64 `json:"-"`
 	SoilMoisture  []float64 `json:"-"` // 0-7 cm, m3/m3
 	SoilMoisture28 []float64 `json:"-"` // 7-28 cm
 	ET0           []float64 `json:"-"` // reference evapotranspiration mm/h
 	WeatherCode   []int     `json:"-"`
-	FetchedAt     time.Time `json:"-"`
+	// Observed (past) rainfall, oldest→newest, ending at the current hour.
+	ObservedPrecipitation []float64 `json:"-"`
+	ObservedRain24h       float64   `json:"-"` // sum of last 24 observed hours
+	ObservedRain1h        float64   `json:"-"` // last completed hour (15-min data preferred)
+	FetchedAt             time.Time `json:"-"`
 }
 
 type omResponse struct {
-	Latitude  float64 `json:"latitude"`
-	Longitude float64 `json:"longitude"`
-	Timezone  string  `json:"timezone"`
-	Hourly    struct {
+	Latitude         float64 `json:"latitude"`
+	Longitude        float64 `json:"longitude"`
+	Timezone         string  `json:"timezone"`
+	UtcOffsetSeconds int     `json:"utc_offset_seconds"`
+	Hourly           struct {
 		Time          []string   `json:"time"`
 		Precipitation []float64  `json:"precipitation"`
 		Rain          []float64  `json:"rain"`
@@ -41,6 +46,10 @@ type omResponse struct {
 		ET0           []float64  `json:"et0_fao_evapotranspiration"`
 		WeatherCode   []int      `json:"weather_code"`
 	} `json:"hourly"`
+	Minutely15 struct {
+		Time          []string  `json:"time"`
+		Precipitation []float64 `json:"precipitation"`
+	} `json:"minutely_15"`
 }
 
 // ForecastClient fetches hourly forecast data from Open-Meteo.
@@ -53,13 +62,16 @@ func NewForecastClient() *ForecastClient {
 	return &ForecastClient{BaseURL: "https://api.open-meteo.com/v1/forecast", Client: http.DefaultClient}
 }
 
-// GetForecast returns 3 forecast days (72h horizon window) of hourly data.
+// GetForecast returns the last 24h of observed rainfall plus 4 forecast days
+// of hourly data, split into observed (past) and future series.
 func (f *ForecastClient) GetForecast(ctx context.Context, lat, lon float64) (*Forecast, error) {
 	u, _ := url.Parse(f.BaseURL)
 	q := u.Query()
 	q.Set("latitude", fmtFloat(lat))
 	q.Set("longitude", fmtFloat(lon))
 	q.Set("hourly", "precipitation,rain,showers,soil_moisture_0_to_7cm,soil_moisture_7_to_28cm,et0_fao_evapotranspiration,weather_code")
+	q.Set("minutely_15", "precipitation")
+	q.Set("past_days", "1")
 	q.Set("forecast_days", "4")
 	q.Set("timezone", "auto")
 	u.RawQuery = q.Encode()
@@ -68,14 +80,70 @@ func (f *ForecastClient) GetForecast(ctx context.Context, lat, lon float64) (*Fo
 	if err := f.getJSON(ctx, u.String(), &raw); err != nil {
 		return nil, fmt.Errorf("forecast: %w", err)
 	}
+
+	// Split the hourly series at the current local hour: entries at or before
+	// now are observed, later ones are forecast. Times are local wall clock;
+	// offset them to UTC internally for comparison.
+	off := time.Duration(raw.UtcOffsetSeconds) * time.Second
+	nowLocal := time.Now().UTC().Add(off).Truncate(time.Hour)
+
+	obs := []float64{}
+	splitIdx := len(raw.Hourly.Time) // default: everything is future
+	for i, ts := range raw.Hourly.Time {
+		t, err := time.ParseInLocation("2006-01-02T15:04", ts, time.UTC)
+		if err != nil {
+			continue
+		}
+		if t.After(nowLocal) {
+			splitIdx = i
+			break
+		}
+	}
+	if splitIdx > 0 {
+		start := 0
+		if splitIdx > 24 {
+			start = splitIdx - 24
+		}
+		obs = append(obs, raw.Hourly.Precipitation[start:splitIdx]...)
+	}
+	rain1h := 0.0
+	if len(obs) > 0 {
+		rain1h = obs[len(obs)-1]
+	}
+	if len(raw.Minutely15.Precipitation) >= 4 {
+		// Prefer the freshest completed 15-min block: sum the last full hour.
+		m := raw.Minutely15.Precipitation
+		rain1h = m[len(m)-4] + m[len(m)-3] + m[len(m)-2] + m[len(m)-1]
+	}
+	obs24 := 0.0
+	for _, v := range obs {
+		obs24 += v
+	}
+	// splitIdx is derived from the time array; value arrays can be shorter
+	// (API quirks / test stubs), so clamp every slice independently.
+	tail := func(v []float64) []float64 {
+		if splitIdx >= len(v) {
+			return nil
+		}
+		return v[splitIdx:]
+	}
+
 	return &Forecast{
 		Latitude: raw.Latitude, Longitude: raw.Longitude, Timezone: raw.Timezone,
-		HourlyTime: raw.Hourly.Time, Precipitation: raw.Hourly.Precipitation,
-		Rain: raw.Hourly.Rain, Showers: raw.Hourly.Showers,
-		SoilMoisture: raw.Hourly.SoilMoisture, SoilMoisture28: raw.Hourly.SoilMoisture28,
-		ET0: raw.Hourly.ET0, WeatherCode: raw.Hourly.WeatherCode,
+		HourlyTime: raw.Hourly.Time, Precipitation: tail(raw.Hourly.Precipitation),
+		Rain: tail(raw.Hourly.Rain), Showers: tail(raw.Hourly.Showers),
+		SoilMoisture: tail(raw.Hourly.SoilMoisture), SoilMoisture28: tail(raw.Hourly.SoilMoisture28),
+		ET0: tail(raw.Hourly.ET0), WeatherCode: tailInt(raw.Hourly.WeatherCode, splitIdx),
+		ObservedPrecipitation: obs, ObservedRain24h: obs24, ObservedRain1h: rain1h,
 		FetchedAt: time.Now().UTC(),
 	}, nil
+}
+
+func tailInt(v []int, splitIdx int) []int {
+	if splitIdx >= len(v) {
+		return nil
+	}
+	return v[splitIdx:]
 }
 
 // Historical holds 90-day historical daily precipitation and soil moisture.
@@ -132,6 +200,54 @@ func (a *ArchiveClient) GetHistorical(ctx context.Context, lat, lon float64, day
 		SoilMoisture: raw.Daily.SoilMoisture, SoilMoisture28: raw.Daily.SoilMoisture28,
 		FetchedAt: time.Now().UTC(),
 	}, nil
+}
+
+// GetHistoricalRange fetches daily data for an explicit date range
+// (inclusive), used by the historical evaluation replay.
+func (a *ArchiveClient) GetHistoricalRange(ctx context.Context, lat, lon float64, start, end time.Time) (*Historical, error) {
+	u, _ := url.Parse(a.BaseURL)
+	q := u.Query()
+	q.Set("latitude", fmtFloat(lat))
+	q.Set("longitude", fmtFloat(lon))
+	q.Set("start_date", start.Format("2006-01-02"))
+	q.Set("end_date", end.Format("2006-01-02"))
+	q.Set("daily", "precipitation_sum,soil_moisture_0_to_7cm_mean,soil_moisture_7_to_28cm_mean")
+	q.Set("timezone", "UTC")
+	u.RawQuery = q.Encode()
+
+	var raw archiveResponse
+	if err := a.getJSON(ctx, u.String(), &raw); err != nil {
+		return nil, fmt.Errorf("archive: %w", err)
+	}
+	return &Historical{
+		Time: raw.Daily.Time, PrecipitationSum: raw.Daily.Precipitation,
+		SoilMoisture: raw.Daily.SoilMoisture, SoilMoisture28: raw.Daily.SoilMoisture28,
+		FetchedAt: time.Now().UTC(),
+	}, nil
+}
+
+// GetHourlyRange fetches hourly reanalysis precipitation for an explicit
+// date range (inclusive), used to reconstruct event-day rainfall.
+func (a *ArchiveClient) GetHourlyRange(ctx context.Context, lat, lon float64, start, end time.Time) ([]float64, error) {
+	u, _ := url.Parse(a.BaseURL)
+	q := u.Query()
+	q.Set("latitude", fmtFloat(lat))
+	q.Set("longitude", fmtFloat(lon))
+	q.Set("start_date", start.Format("2006-01-02"))
+	q.Set("end_date", end.Format("2006-01-02"))
+	q.Set("hourly", "precipitation")
+	q.Set("timezone", "UTC")
+	u.RawQuery = q.Encode()
+
+	var raw struct {
+		Hourly struct {
+			Precipitation []float64 `json:"precipitation"`
+		} `json:"hourly"`
+	}
+	if err := a.getJSON(ctx, u.String(), &raw); err != nil {
+		return nil, fmt.Errorf("archive hourly: %w", err)
+	}
+	return raw.Hourly.Precipitation, nil
 }
 
 func (c *ForecastClient) getJSON(ctx context.Context, u string, v any) error { return getJSON(c.Client, ctx, u, v) }

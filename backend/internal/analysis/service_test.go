@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -55,18 +56,59 @@ func newMockClient(handler func(path string, r *http.Request) (int, string)) *ht
 	})}
 }
 
+// ensembleJSON builds an Open-Meteo-style ensemble response: a control
+// series plus n-1 member series of `hours` hourly precipitation values.
+func ensembleJSON(n, hours int) string {
+	hourly := map[string]any{
+		"time": make([]string, hours),
+	}
+	for i := 0; i < hours; i++ {
+		hourly["time"].([]string)[i] = fmt.Sprintf("2026-09-26T%02d:00", i)
+	}
+	for m := 0; m < n; m++ {
+		key := "precipitation"
+		if m > 0 {
+			key = fmt.Sprintf("precipitation_member%02d", m)
+		}
+		vals := make([]float64, hours)
+		for i := range vals {
+			vals[i] = float64((m+i)%3) * 5
+		}
+		hourly[key] = vals
+	}
+	b, _ := json.Marshal(map[string]any{"latitude": 1, "longitude": 2, "hourly": hourly})
+	return string(b)
+}
+
 func TestFullPipeline(t *testing.T) {
+	// Forecast hours relative to now so the observed/forecast split in
+	// GetForecast yields a non-empty future series: 3 observed hours
+	// (2, 18, 25 mm) + 3 future hours (30, 35, 40 mm).
+	now := time.Now().UTC().Truncate(time.Hour)
+	fcTimes := []string{}
+	fcPrecip := []float64{}
+	for i := -2; i <= 3; i++ {
+		fcTimes = append(fcTimes, now.Add(time.Duration(i)*time.Hour).Format("2006-01-02T15:04"))
+		if i <= 0 {
+			fcPrecip = append(fcPrecip, float64(25+i*10)) // 5, 15, 25
+		} else {
+			fcPrecip = append(fcPrecip, 25+float64(i)*5) // 30, 35, 40
+		}
+	}
 	httpClient := newMockClient(func(path string, r *http.Request) (int, string) {
 		switch {
 		case strings.HasSuffix(path, ".png"):
 			return 200, string(tilePNG())
 		case strings.Contains(path, "/forecast"):
-			return 200, `{"latitude":1,"longitude":2,"timezone":"Asia/Kolkata","hourly":{
-				"time":["2026-09-26T00:00","2026-09-26T01:00","2026-09-26T02:00"],
-				"precipitation":[2,18,25],
+			tStr, _ := json.Marshal(fcTimes)
+			pStr, _ := json.Marshal(fcPrecip)
+			return 200, fmt.Sprintf(`{"latitude":1,"longitude":2,"timezone":"UTC","utc_offset_seconds":0,"hourly":{
+				"time":%s,
+				"precipitation":%s,
 				"soil_moisture_0_to_7cm":[0.33],
-				"et0_fao_evapotranspiration":[0.1,0.1,0.1],
-				"weather_code":[61,65,65]}}`
+				"et0_fao_evapotranspiration":[0.1,0.1,0.1,0.1,0.1,0.1],
+				"weather_code":[61,65,65,65,65,65]}}`,
+				tStr, pStr)
 		case strings.Contains(path, "/archive"):
 			return 200, `{"daily":{"time":["2026-09-25"],"precipitation_sum":[12.0],
 				"soil_moisture_0_to_7cm_mean":[0.3],"soil_moisture_7_to_28cm_mean":[0.28]}}`
@@ -87,6 +129,8 @@ func TestFullPipeline(t *testing.T) {
 				"daily": map[string]any{"time": times, "river_discharge_mean": discharge, "river_discharge_max": discharge},
 			})
 			return 200, string(b)
+		case strings.Contains(path, "/ensemble"):
+			return 200, ensembleJSON(4, 3)
 		case strings.Contains(path, "/systemone"):
 			return 200, `{"model":"typesafe/jev","answers":{
 				"flood_likely":{"type":"noul","noul":0.7},
@@ -106,6 +150,7 @@ func TestFullPipeline(t *testing.T) {
 		&weather.ForecastClient{BaseURL: "http://mock/forecast", Client: httpClient},
 		&weather.ArchiveClient{BaseURL: "http://mock/archive", Client: httpClient},
 		&weather.FloodClient{BaseURL: "http://mock/flood", Client: httpClient},
+		&weather.EnsembleClient{BaseURL: "http://mock/ensemble", Client: httpClient, Model: "icon_seamless"},
 		&terrain.Fetcher{BaseURL: "http://mock/tiles", Client: httpClient},
 		&jev.Client{APIKey: "k", URL: "http://mock/systemone", Client: httpClient},
 		true,
@@ -117,11 +162,14 @@ func TestFullPipeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Analyze: %v", err)
 	}
-	if res.Terrain.Grid.Size != 48 {
-		t.Fatalf("expected 48x48 grid, got %d", res.Terrain.Grid.Size)
+	if res.Terrain.Grid.Size != 96 {
+		t.Fatalf("expected 96x96 grid, got %d", res.Terrain.Grid.Size)
 	}
-	if len(res.Timeline) != 5 {
-		t.Fatalf("expected 5 horizons, got %d", len(res.Timeline))
+	if len(res.Timeline) != 3 {
+		t.Fatalf("expected 3 hourly timeline points, got %d", len(res.Timeline))
+	}
+	if !res.Ensemble.Available || res.Ensemble.Members != 4 {
+		t.Fatalf("ensemble should be available with 4 members, got %+v", res.Ensemble)
 	}
 	if !res.River.Available {
 		t.Fatalf("river should be available")
@@ -152,16 +200,20 @@ func TestFullPipeline(t *testing.T) {
 }
 
 func TestPipelineJevFailureFallback(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Hour)
 	httpClient := newMockClient(func(path string, r *http.Request) (int, string) {
 		switch {
 		case strings.HasSuffix(path, ".png"):
 			return 200, string(tilePNG())
 		case strings.Contains(path, "/forecast"):
-			return 200, `{"latitude":1,"longitude":2,"timezone":"UTC","hourly":{
-				"time":["2026-09-26T00:00"],"precipitation":[0.5],"et0_fao_evapotranspiration":[0.1]}}`
+			return 200, fmt.Sprintf(`{"latitude":1,"longitude":2,"timezone":"UTC","utc_offset_seconds":0,"hourly":{
+				"time":["%s"],"precipitation":[0.5],"et0_fao_evapotranspiration":[0.1]}}`,
+				now.Add(time.Hour).Format("2006-01-02T15:04"))
 		case strings.Contains(path, "/archive"):
 			return 200, `{"daily":{"time":[],"precipitation_sum":[]}}`
 		case strings.Contains(path, "/flood"):
+			return 500, `{"error":"upstream"}`
+		case strings.Contains(path, "/ensemble"):
 			return 500, `{"error":"upstream"}`
 		case strings.Contains(path, "/systemone"):
 			return 401, `{"error":{"message":"bad key"}}`
@@ -174,6 +226,7 @@ func TestPipelineJevFailureFallback(t *testing.T) {
 		&weather.ForecastClient{BaseURL: "http://mock/forecast", Client: httpClient},
 		&weather.ArchiveClient{BaseURL: "http://mock/archive", Client: httpClient},
 		&weather.FloodClient{BaseURL: "http://mock/flood", Client: httpClient},
+		&weather.EnsembleClient{BaseURL: "http://mock/ensemble", Client: httpClient, Model: "icon_seamless"},
 		&terrain.Fetcher{BaseURL: "http://mock/tiles", Client: httpClient},
 		&jev.Client{APIKey: "k", URL: "http://mock/systemone", Client: httpClient},
 		true,

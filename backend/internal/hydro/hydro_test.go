@@ -8,10 +8,10 @@ import (
 func flatTerrain(n int) TerrainInfo {
 	return TerrainInfo{
 		Size: n, CellMeters: 50,
-		Height: makeGrid(n, func(r, c int) float64 { return 100 }),
-		FlowDir: makeIntGrid(n, func(r, c int) int { return -1 }),
+		Height:    makeGrid(n, func(r, c int) float64 { return 100 }),
+		FlowDir:   makeIntGrid(n, func(r, c int) int { return -1 }),
 		FlowAccum: makeIntGrid(n, func(r, c int) int { return 0 }),
-		LowPoint: makeGrid(n, func(r, c int) float64 { return 0.5 }),
+		LowPoint:  makeGrid(n, func(r, c int) float64 { return 0.5 }),
 		MeanSlope: 0.01,
 	}
 }
@@ -140,11 +140,11 @@ func TestRiverContribution(t *testing.T) {
 		hist[i] = 150 + 40*math.Sin(float64(i)/3)
 	}
 	withRiver.River = RiverInfo{
-		Available: true,
-		CurrentQ:  500,
-		ForecastQ: []float64{800, 1200, 1600},
-		HistQ:     hist,
-		Utilization: 1.2,
+		Available:      true,
+		CurrentQ:       500,
+		ForecastQ:      []float64{800, 1200, 1600},
+		HistQ:          hist,
+		Utilization:    1.2,
 		ExceedanceProb: 0.9,
 	}
 	for i := 0; i < 24; i++ {
@@ -186,8 +186,8 @@ func TestShortRiverHistoryGated(t *testing.T) {
 	in := baseInputs()
 	in.River = RiverInfo{
 		Available: true, CurrentQ: 500,
-		ForecastQ: []float64{5000},
-		HistQ:     []float64{100, 150, 200},
+		ForecastQ:   []float64{5000},
+		HistQ:       []float64{100, 150, 200},
 		Utilization: 25, ExceedanceProb: 1,
 	}
 	in.HourlyPrecip[0] = 1
@@ -199,10 +199,10 @@ func TestShortRiverHistoryGated(t *testing.T) {
 
 func TestRiverSignificance(t *testing.T) {
 	cases := []struct{ p95, want float64 }{
-		{1.5, 0},    // creek: no weight
-		{10, 0},     // small stream: still ~0
-		{126, 0.5},  // mid river
-		{1585, 1},   // major river: full weight
+		{1.5, 0},   // creek: no weight
+		{10, 0},    // small stream: still ~0
+		{126, 0.5}, // mid river
+		{1585, 1},  // major river: full weight
 	}
 	for _, c := range cases {
 		if got := riverSignificance(c.p95); math.Abs(got-c.want) > 0.02 {
@@ -252,16 +252,220 @@ func TestTimelineSortedAndComplete(t *testing.T) {
 		in.HourlyPrecip[i] = 5
 	}
 	res := Run(in)
-	want := []float64{1, 3, 6, 12, 24}
-	if len(res.Timeline) != len(want) {
-		t.Fatalf("expected %d horizons, got %d", len(want), len(res.Timeline))
+	if len(res.Timeline) != 24 {
+		t.Fatalf("expected 24 hourly horizons, got %d", len(res.Timeline))
 	}
-	for i, h := range want {
-		if res.Timeline[i].HorizonHours != h {
-			t.Fatalf("timeline not sorted/complete: index %d is %v", i, res.Timeline[i].HorizonHours)
+	for i, tp := range res.Timeline {
+		if tp.HorizonHours != float64(i+1) {
+			t.Fatalf("timeline not hourly/sorted: index %d is %v", i, tp.HorizonHours)
 		}
-		if res.Timeline[i].Probability < 0 || res.Timeline[i].Probability > 1 {
+		if tp.Probability < 0 || tp.Probability > 1 {
 			t.Fatalf("probability out of range: %f", res.Timeline[i].Probability)
 		}
+		if tp.HazardRate < 0 || tp.HazardRate > 1 {
+			t.Fatalf("hazard rate out of range: %f", tp.HazardRate)
+		}
+		if tp.HazardRate > tp.Probability+1e-9 {
+			t.Fatalf("hazard rate %f exceeds cumulative probability %f", tp.HazardRate, tp.Probability)
+		}
+	}
+}
+
+func TestCumulativeProbabilityMonotonic(t *testing.T) {
+	in := baseInputs()
+	// A rain burst that peaks mid-window: hazard rises then falls, but the
+	// cumulative probability must never decrease.
+	for i := 0; i < 24; i++ {
+		switch {
+		case i < 6:
+			in.HourlyPrecip[i] = 20
+		case i < 10:
+			in.HourlyPrecip[i] = 8
+		}
+	}
+	res := Run(in)
+	for i := 1; i < len(res.Timeline); i++ {
+		if res.Timeline[i].Probability < res.Timeline[i-1].Probability-1e-9 {
+			t.Fatalf("cumulative probability decreased at h=%v: %f < %f",
+				res.Timeline[i].HorizonHours,
+				res.Timeline[i].Probability, res.Timeline[i-1].Probability)
+		}
+	}
+}
+
+func TestHazardTracksRainBurst(t *testing.T) {
+	// The hazard rate should peak during the rain burst, not afterwards:
+	// this is what gives the chart a real rise-and-fall shape.
+	in := baseInputs()
+	for i := 0; i < 6; i++ {
+		in.HourlyPrecip[i] = 25
+	}
+	res := Run(in)
+	peakHazard := 0.0
+	peakH := 0.0
+	for _, tp := range res.Timeline {
+		if tp.HazardRate > peakHazard {
+			peakHazard = tp.HazardRate
+			peakH = tp.HorizonHours
+		}
+	}
+	if peakH > 8 {
+		t.Fatalf("expected hazard peak during/just after rain burst (<= 8h), peaked at %vh (%f)", peakH, peakHazard)
+	}
+}
+
+func TestDepressionPondsUnderModerateRain(t *testing.T) {
+	// Moderate rain (2 mm/h) must NOT flood steep, well-drained cells, but
+	// water routed into depressions (low_point ~1) must pond and grow —
+	// that is what makes the depth maps move as horizons advance.
+	in := baseInputs()
+	n := 16
+	tt := TerrainInfo{
+		Size: n, CellMeters: 50,
+		Height:    makeGrid(n, func(r, c int) float64 { return 100 + float64(c) }),
+		FlowDir:   makeIntGrid(n, func(r, c int) int { return 0 }), // everything drains east
+		FlowAccum: makeIntGrid(n, func(r, c int) int { return 0 }),
+		LowPoint:  makeGrid(n, func(r, c int) float64 { return 0 }),
+		MeanSlope: 0.02,
+	}
+	// East-most column: sinks in a depression.
+	for r := range tt.Height {
+		tt.FlowDir[r][n-1] = -1
+		for c := n - 4; c < n; c++ {
+			tt.LowPoint[r][c] = 0.9
+		}
+	}
+	in.Terrain = tt
+	for i := 0; i < 24; i++ {
+		in.HourlyPrecip[i] = 2
+	}
+	res := Run(in)
+	pond := maxDepthAt(res, 24)
+	if pond < 0.01 {
+		t.Fatalf("expected ponding in depressions under moderate rain, got %f m", pond)
+	}
+	// Depression cells must hold more water than upland cells.
+	var upland float64
+	for _, dm := range res.DepthMaps {
+		if dm.HorizonHours == 24 {
+			upland = dm.Depth[0][0]
+		}
+	}
+	if pond <= upland {
+		t.Fatalf("depression (%f) should hold more water than upland (%f)", pond, upland)
+	}
+}
+
+func TestRiverForecastInterpolatesAcrossDay(t *testing.T) {
+	// Regression: the daily river forecast must be interpolated within the
+	// first day, not clamped — otherwise the fluvial signal is frozen flat.
+	r := RiverInfo{
+		Available: true, CurrentQ: 0,
+		ForecastQMax: []float64{100, 300, 500},
+	}
+	if got := forecastQMaxAt(r, 12); math.Abs(got-200) > 1e-9 {
+		t.Fatalf("expected 200 at h=12 (halfway day0->day1), got %f", got)
+	}
+	if got := forecastQMaxAt(r, 36); math.Abs(got-400) > 1e-9 {
+		t.Fatalf("expected 400 at h=36 (halfway day1->day2), got %f", got)
+	}
+	// With an observed discharge, day 0 ramps from the observation into the
+	// forecast instead of interpolating between forecast nodes.
+	obs := RiverInfo{ForecastQMax: []float64{100, 300, 500}, CurrentQ: 150}
+	if got := forecastQMaxAt(obs, 0); got != 150 {
+		t.Fatalf("expected hour 0 anchored at observed discharge, got %f", got)
+	}
+	if got := forecastQMaxAt(obs, 12); math.Abs(got-125) > 1e-9 {
+		t.Fatalf("expected 125 at h=12 (halfway observed->day0), got %f", got)
+	}
+}
+
+func TestFluvialSignalVariesWithinFirstDay(t *testing.T) {
+	// A river forecast that ramps up during the first day must produce a
+	// growing fluvial contribution across the timeline.
+	in := baseInputs()
+	hist := make([]float64, 60)
+	for i := range hist {
+		hist[i] = 150
+	}
+	in.River = RiverInfo{
+		Available: true, CurrentQ: 150,
+		ForecastQMax: []float64{150, 1500, 1500},
+		HistQ:        hist,
+	}
+	for i := 0; i < 24; i++ {
+		in.HourlyPrecip[i] = 1
+	}
+	res := Run(in)
+	early := res.Timeline[0].Probability // h=1
+	late := res.Timeline[23].Probability // h=24
+	if late <= early {
+		t.Fatalf("fluvial ramp should raise cumulative probability: h1=%f h24=%f", early, late)
+	}
+}
+
+func TestFluvialInundationReachesGrid(t *testing.T) {
+	// A river running above bankfull must put water in the depth grid even
+	// with zero local rain — this is what makes the chart and map show
+	// river-driven events instead of a flat 0.
+	in := baseInputs()
+	n := 16
+	tt := flatTerrain(n)
+	// Varying low points: strongest depressions flood deepest.
+	tt.LowPoint = makeGrid(n, func(r, c int) float64 {
+		d := math.Hypot(float64(r-n/2), float64(c-n/2))
+		return math.Max(0, 1-d/(float64(n)/2))
+	})
+	in.Terrain = tt
+	hist := make([]float64, 60)
+	for i := range hist {
+		hist[i] = 150
+	}
+	in.River = RiverInfo{
+		Available: true, CurrentQ: 300,
+		ForecastQMax: []float64{500, 800, 1000}, // ~3-5x the p95 (~186)
+		HistQ:        hist,
+	}
+	res := Run(in)
+	m3 := maxDepthAt(res, 3)
+	m24 := maxDepthAt(res, 24)
+	if m3 <= 0.05 {
+		t.Fatalf("river surge should flood depressions by +3h, got %f m", m3)
+	}
+	if m24 <= m3 {
+		t.Fatalf("fluvial depth should grow with the surge: +3h=%f +24h=%f", m3, m24)
+	}
+	if m24 > 2.6 {
+		t.Fatalf("fluvial depth must stay bounded, got %f m", m24)
+	}
+}
+
+func TestSaturatedSoilPondsUnderSteadyRain(t *testing.T) {
+	// Padrauna case: soil ~95% saturated, ~17 mm over 24 h. Depressions
+	// must pond — residual infiltration under a pond is well below the
+	// inflow once routing concentrates it.
+	in := baseInputs()
+	in.SoilSaturation = 0.95
+	n := 16
+	tt := TerrainInfo{
+		Size: n, CellMeters: 50,
+		Height:    makeGrid(n, func(r, c int) float64 { return 100 + float64(c) }),
+		FlowDir:   makeIntGrid(n, func(r, c int) int { return 0 }),
+		FlowAccum: makeIntGrid(n, func(r, c int) int { return 0 }),
+		LowPoint:  makeGrid(n, func(r, c int) float64 { return 0 }),
+	}
+	for r := range tt.FlowDir {
+		tt.FlowDir[r][n-1] = -1
+		for c := n - 4; c < n; c++ {
+			tt.LowPoint[r][c] = 0.9
+		}
+	}
+	in.Terrain = tt
+	for i := 0; i < 24; i++ {
+		in.HourlyPrecip[i] = 0.7 // ~17 mm over 24 h
+	}
+	res := Run(in)
+	if m := maxDepthAt(res, 24); m < 0.015 {
+		t.Fatalf("saturated-soil steady rain should pond in depressions, got %f m", m)
 	}
 }

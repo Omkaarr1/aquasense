@@ -15,10 +15,17 @@ export interface GeocodeResult {
 export interface HorizonPoint {
   horizon_hours: number
   probability: number
+  hazard_rate?: number
   expected_depth: number
   max_depth: number
   affected_area_km2: number
   affected_fraction: number
+}
+
+export interface EnsembleOut {
+  available: boolean
+  members?: number
+  source?: string
 }
 
 export interface DepthMap {
@@ -55,6 +62,10 @@ export interface WeatherOut {
   soil_saturation: number
   soil_saturation_source: string
   trend: string
+  observed_rain_24h_mm?: number
+  impervious_fraction?: number
+  built_up_fraction?: number
+  built_up_source?: string
 }
 
 export interface RiverOut {
@@ -124,6 +135,7 @@ export interface AnalysisResult {
   river: RiverOut
   timeline: HorizonPoint[]
   depth_maps: DepthMap[]
+  ensemble: EnsembleOut
   final_probability: number
   severity: string
   mechanism: string

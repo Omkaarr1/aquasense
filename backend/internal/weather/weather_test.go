@@ -49,24 +49,47 @@ func TestGeocoderEmpty(t *testing.T) {
 }
 
 func TestForecastClient(t *testing.T) {
+	// Build a deterministic hourly series: 24 past hours + 4 future hours,
+	// with the split at the current hour. Offsets are 0 so wall clock == UTC.
+	now := time.Now().UTC().Truncate(time.Hour)
+	var times []string
+	var precip []float64
+	for i := -25; i < 5; i++ {
+		times = append(times, now.Add(time.Duration(i)*time.Hour).Format("2006-01-02T15:04"))
+		if i <= 0 {
+			precip = append(precip, 1.0) // observed: last 24h sum = 24 mm
+		} else {
+			precip = append(precip, 0.5) // future
+		}
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if q.Get("hourly") == "" || !strings.Contains(q.Get("hourly"), "precipitation") {
 			t.Errorf("missing hourly params: %v", q)
 		}
-		w.Write([]byte(`{
-			"latitude": 19.07, "longitude": 72.87, "timezone": "Asia/Kolkata",
-			"hourly": {
-				"time": ["2026-09-26T00:00","2026-09-26T01:00","2026-09-26T02:00"],
-				"precipitation": [0, 4.5, 12.0],
-				"rain": [0, 4.5, 12.0],
-				"showers": [0, 0.2, 0.5],
-				"soil_moisture_0_to_7cm": [0.25, 0.26, 0.31],
-				"soil_moisture_7_to_28cm": [0.28, 0.28, 0.29],
-				"et0_fao_evapotranspiration": [0.1, 0.1, 0.05],
-				"weather_code": [0, 61, 65]
-			}
-		}`))
+		if q.Get("past_days") != "1" {
+			t.Errorf("missing past_days param: %v", q)
+		}
+		if q.Get("minutely_15") == "" {
+			t.Errorf("missing minutely_15 param: %v", q)
+		}
+		var codes []int
+		for i := -24; i < 4; i++ {
+			codes = append(codes, 61)
+		}
+		b, _ := json.Marshal(map[string]any{
+			"latitude": 19.07, "longitude": 72.87, "timezone": "UTC", "utc_offset_seconds": 0,
+			"hourly": map[string]any{
+				"time": times, "precipitation": precip, "rain": precip, "showers": precip,
+				"soil_moisture_0_to_7cm": precip, "soil_moisture_7_to_28cm": precip,
+				"et0_fao_evapotranspiration": precip, "weather_code": codes,
+			},
+			"minutely_15": map[string]any{
+				"time":          []string{"2026-09-27T10:00", "2026-09-27T10:15", "2026-09-27T10:30", "2026-09-27T10:45"},
+				"precipitation": []float64{0.2, 0.3, 0.4, 0.5},
+			},
+		})
+		w.Write(b)
 	}))
 	defer srv.Close()
 
@@ -76,11 +99,15 @@ func TestForecastClient(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetForecast: %v", err)
 	}
-	if len(fc2.Precipitation) != 3 || fc2.Precipitation[2] != 12.0 {
-		t.Fatalf("unexpected precipitation: %+v", fc2.Precipitation)
+	if len(fc2.Precipitation) != 4 || fc2.Precipitation[0] != 0.5 {
+		t.Fatalf("unexpected future precipitation: %+v", fc2.Precipitation)
 	}
-	if fc2.SoilMoisture[2] != 0.31 {
-		t.Fatalf("unexpected soil moisture: %+v", fc2.SoilMoisture)
+	if len(fc2.ObservedPrecipitation) != 24 || fc2.ObservedRain24h != 24.0 {
+		t.Fatalf("unexpected observed: %+v (24h=%f)", fc2.ObservedPrecipitation, fc2.ObservedRain24h)
+	}
+	// minutely_15 preferred over the hourly value for the last-hour intensity.
+	if fc2.ObservedRain1h != 1.4 {
+		t.Fatalf("expected observed rain 1h 1.4 from minutely_15, got %f", fc2.ObservedRain1h)
 	}
 }
 
@@ -124,6 +151,55 @@ func TestArchiveClient(t *testing.T) {
 	}
 	if len(h.PrecipitationSum) != 2 || h.PrecipitationSum[0] != 10.2 {
 		t.Fatalf("unexpected history: %+v", h)
+	}
+}
+
+func TestEnsembleClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("models") == "" {
+			t.Errorf("missing ensemble model param: %v", q)
+		}
+		w.Write([]byte(`{
+			"latitude": 19.07, "longitude": 72.87,
+			"hourly": {
+				"time": ["2026-09-26T00:00","2026-09-26T01:00","2026-09-26T02:00"],
+				"precipitation": [0, 2.0, 8.0],
+				"precipitation_member01": [0, 1.0, 3.0],
+				"precipitation_member02": [0, 0.5, 12.0],
+				"precipitation_member03": [0, 0.0, 1.0]
+			}
+		}`))
+	}))
+	defer srv.Close()
+
+	ec := NewEnsembleClient()
+	ec.BaseURL = srv.URL
+	ens, err := ec.GetEnsemble(context.Background(), 19.07, 72.87)
+	if err != nil {
+		t.Fatalf("GetEnsemble: %v", err)
+	}
+	if len(ens.Members) != 4 {
+		t.Fatalf("expected 4 members (control + 3), got %d", len(ens.Members))
+	}
+	if ens.Members[0][2] != 8.0 || ens.Members[2][2] != 12.0 {
+		t.Fatalf("unexpected member series: %+v", ens.Members)
+	}
+	if ens.Members[0][0] != 0 {
+		t.Fatalf("expected control run as member 0, got %+v", ens.Members[0])
+	}
+}
+
+func TestEnsembleClientTooFewMembers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"hourly": {"time": ["2026-09-26T00:00"], "precipitation": [0.0]}}`))
+	}))
+	defer srv.Close()
+
+	ec := NewEnsembleClient()
+	ec.BaseURL = srv.URL
+	if _, err := ec.GetEnsemble(context.Background(), 0, 0); err == nil {
+		t.Fatalf("expected error when fewer than 2 members are usable")
 	}
 }
 

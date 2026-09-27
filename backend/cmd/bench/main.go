@@ -66,6 +66,7 @@ func main() {
 
 	type cell struct {
 		mean, std, dev, conf float64
+		glofas               float64 // mean |final − GloFAS exceedance prob|
 		tokens               float64
 		ok, jevOK            int
 	}
@@ -79,12 +80,14 @@ func main() {
 			results[mode][l.Name] = c
 			probs := []float64{}
 			devs := []float64{}
+			glofasDevs := []float64{}
 			confs := []float64{}
 			toks := []float64{}
 			for i := 0; i < *repeats; i++ {
 				svc := analysis.NewService(
 					weather.NewGeocoder(), weather.NewForecastClient(),
 					weather.NewArchiveClient(), weather.NewFloodClient(),
+					weather.NewEnsembleClient(),
 					terrain.NewFetcher(), jev.New(cfg.CmdAPIKey), true,
 				)
 				svc.JevMode = mode
@@ -104,6 +107,12 @@ func main() {
 					}
 				}
 				devs = append(devs, math.Abs(res.FinalProbability-physics))
+				// External reference: agreement with the GloFAS exceedance
+				// probability of the forecast river peak.
+				if res.River.Available && res.River.ExceedanceProb > 0 {
+					glofasDevs = append(glofasDevs,
+						math.Abs(res.FinalProbability-res.River.ExceedanceProb))
+				}
 				if res.Confidence == "High" {
 					confs = append(confs, 2)
 				} else if res.Confidence == "Moderate" {
@@ -125,32 +134,34 @@ func main() {
 			c.mean = mean(probs)
 			c.std = stdev(probs)
 			c.dev = mean(devs)
+			c.glofas = mean(glofasDevs)
 			c.conf = mean(confs)
 			c.tokens = mean(toks)
-			fmt.Printf("[%s/%s] ok=%d jevOK=%d mean=%.3f std=%.3f dev=%.3f conf=%.2f tokens=%.0f\n",
-				mode, l.Name, c.ok, c.jevOK, c.mean, c.std, c.dev, c.conf, c.tokens)
+			fmt.Printf("[%s/%s] ok=%d jevOK=%d mean=%.3f std=%.3f dev=%.3f glofas=%.3f conf=%.2f tokens=%.0f\n",
+				mode, l.Name, c.ok, c.jevOK, c.mean, c.std, c.dev, c.glofas, c.conf, c.tokens)
 		}
 	}
 
 	fmt.Println("\n================ SUMMARY ================")
-	fmt.Printf("%-8s %-10s %7s %7s %7s %6s %8s\n", "mode", "location", "mean", "std", "dev", "conf", "tokens")
+	fmt.Printf("%-8s %-10s %7s %7s %7s %7s %6s %8s\n", "mode", "location", "mean", "std", "dev", "glofas", "conf", "tokens")
 	for _, mode := range strings.Split(*modes, ",") {
 		mode = strings.TrimSpace(mode)
-		var sStd, sDev, sConf, sTok float64
+		var sStd, sDev, sGlofas, sConf, sTok float64
 		n := 0
 		for _, l := range locs {
 			c := results[mode][l.Name]
-			fmt.Printf("%-8s %-10s %7.3f %7.3f %7.3f %6.2f %8.0f\n",
-				mode, l.Name, c.mean, c.std, c.dev, c.conf, c.tokens)
+			fmt.Printf("%-8s %-10s %7.3f %7.3f %7.3f %7.3f %6.2f %8.0f\n",
+				mode, l.Name, c.mean, c.std, c.dev, c.glofas, c.conf, c.tokens)
 			sStd += c.std
 			sDev += c.dev
+			sGlofas += c.glofas
 			sConf += c.conf
 			sTok += c.tokens
 			n++
 		}
 		if n > 0 {
-			fmt.Printf("%-8s %-10s %7s %7.3f %7.3f %6.2f %8.0f  (averages)\n",
-				mode, "ALL", "-", sStd/float64(n), sDev/float64(n), sConf/float64(n), sTok/float64(n))
+			fmt.Printf("%-8s %-10s %7s %7.3f %7.3f %7.3f %6.2f %8.0f  (averages)\n",
+				mode, "ALL", "-", sStd/float64(n), sDev/float64(n), sGlofas/float64(n), sConf/float64(n), sTok/float64(n))
 		}
 	}
 }

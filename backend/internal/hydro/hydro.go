@@ -52,7 +52,8 @@ type RiverInfo struct {
 // HorizonPoint is the prediction at one future time window (plan §8, §27).
 type HorizonPoint struct {
 	HorizonHours  float64 `json:"horizon_hours"`
-	Probability   float64 `json:"probability"`    // 0..1
+	Probability   float64 `json:"probability"`    // cumulative P(flood within horizon), 0..1
+	HazardRate    float64 `json:"hazard_rate"`    // P(flood starts in this hour), 0..1
 	ExpectedDepth float64 `json:"expected_depth"` // m at center cell
 	MaxDepth      float64 `json:"max_depth"`      // m anywhere in grid
 	AffectedAreaKm2 float64 `json:"affected_area_km2"`

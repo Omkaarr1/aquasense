@@ -177,6 +177,28 @@ body {
 .leaflet-overlay-pane img.depth-overlay { mix-blend-mode: multiply; }
 .leaflet-overlay-pane img.shade-overlay { mix-blend-mode: soft-light; }
 
+/* Danger-zone circles: soft breathing pulse to draw the eye. */
+.leaflet-overlay-pane path.danger-pulse {
+  animation: dangerPulse 1.6s ease-in-out infinite;
+}
+@keyframes dangerPulse {
+  0%, 100% { fill-opacity: 0.14; stroke-opacity: 0.75; }
+  50% { fill-opacity: 0.34; stroke-opacity: 1; }
+}
+
+.leaflet-tooltip.zone-tooltip {
+  background: rgba(15, 23, 42, 0.92);
+  color: #f8fafc;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+.leaflet-tooltip.zone-tooltip::before {
+  border-top-color: rgba(15, 23, 42, 0.92);
+}
+
 .map-center-dot {
   position: absolute;
   top: 50%;

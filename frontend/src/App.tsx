@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import SearchBox from './components/SearchBox'
+import FloodMap from './components/FloodMap'
 import SummaryPanel from './components/SummaryPanel'
 import ProbabilityChart from './components/ProbabilityChart'
 import FactorsPanel from './components/FactorsPanel'
@@ -64,6 +65,7 @@ export default function App() {
 
       {result && (
         <div className="results-col">
+          <FloodMap a={result} />
           <SummaryPanel a={result} />
           <FactorsPanel a={result} />
           <JevPanel a={result} />

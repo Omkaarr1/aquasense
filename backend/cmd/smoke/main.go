@@ -12,6 +12,7 @@ import (
 	"flood-predictor/internal/analysis"
 	"flood-predictor/internal/config"
 	"flood-predictor/internal/jev"
+	"flood-predictor/internal/landcover"
 	"flood-predictor/internal/terrain"
 	"flood-predictor/internal/weather"
 )
@@ -29,11 +30,14 @@ func main() {
 		weather.NewForecastClient(),
 		weather.NewArchiveClient(),
 		weather.NewFloodClient(),
+		weather.NewEnsembleClient(),
 		terrain.NewFetcher(),
 		jev.New(cfg.CmdAPIKey),
 		cfg.CmdAPIKey != "",
 	)
 	svc.JevMode = *mode
+	svc.Land = landcover.New()
+	svc.Calib = analysis.LoadCalibration(cfg.CalibrationPath)
 	res, err := svc.Analyze(context.Background(), analysis.LocationInfo{
 		Name: *name, Lat: *lat, Lon: *lon,
 	})

@@ -45,14 +45,15 @@ export default function SummaryPanel({ a }: { a: AnalysisResult }) {
         <div><span>Rain trend</span><b style={{ textTransform: 'capitalize' }}>{a.weather.trend}</b></div>
         <div><span>River utilization</span><b>{a.river.available ? `${Math.round(a.river.capacity_utilization * 100)}%` : 'n/a'}</b></div>
       </div>
-      {(h3?.max_depth ?? 0) < 0.01 && a.river.available && a.river.capacity_utilization > 1 && a.final_probability >= 0.3 && (
+      {a.river.available && a.river.capacity_utilization > 1 && a.final_probability >= 0.3 && (
         <div style={{
           marginTop: 12, fontSize: 12, lineHeight: 1.5, color: 'var(--text-dim)',
           background: 'var(--accent-soft)', borderRadius: 10, padding: '8px 12px',
         }}>
-          <b style={{ color: 'var(--text)' }}>River-driven risk:</b> the threat comes from the nearby river
-          ({Math.round(a.river.capacity_utilization * 100)}% of its reference level{a.river.scale ? `, ${a.river.scale.replace('_', ' ')}` : ''}),
-          not from local standing water — so grid-cell depth is not resolvable at this resolution.
+          <b style={{ color: 'var(--text)' }}>River-driven risk:</b> the nearby river is at{' '}
+          {Math.round(a.river.capacity_utilization * 100)}% of its reference level
+          {a.river.scale ? ` (${a.river.scale.replace('_', ' ')})` : ''} — the surge is
+          modelled as floodwater filling the low-lying depressions on the map.
         </div>
       )}
     </div>

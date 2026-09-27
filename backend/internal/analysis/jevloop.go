@@ -130,7 +130,7 @@ func runJevLoop(ctx context.Context, s *Service, state jev.FloodState, tl []hydr
 		// 0.6999999999999998 for 3x0.7) that has no real meaning.
 		avg := jev.Answer{Type: "noul", Noul: round4(mean(samples)), Confidence: lastConf}
 		accum["flood_likely"] = avg
-		_, okSyn = call("Final synthesis", jev.Stage3Questions())
+		_, okSyn = call("Final synthesis", jev.Stage3Questions(state.FactorOptions))
 		accum["flood_likely"] = avg
 	}
 

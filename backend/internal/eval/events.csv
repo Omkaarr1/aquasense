@@ -1,0 +1,14 @@
+# Ground-truth flood events for the historical evaluation (cmd/eval).
+# Format: name,date,lat,lon,flooded   (flooded: 1 = flood occurred, 0 = no flood)
+# Verify and extend these for your regions of interest. Flood-free controls
+# are dry-season dates at the same locations.
+# Documented 2025 monsoon events:
+Punjab-Gurdaspur,2025-08-26,32.04,75.40,1
+Uttarakhand-Dharali,2025-08-05,31.15,78.87,1
+Himachal-Mandi,2025-07-08,31.71,76.93,1
+# Flood-free controls (dry season, same locations):
+Punjab-Gurdaspur-control,2026-01-15,32.04,75.40,0
+Uttarakhand-Dharali-control,2026-02-10,31.15,78.87,0
+Himachal-Mandi-control,2026-03-15,31.71,76.93,0
+Mumbai-dry,2026-02-20,19.0760,72.8777,0
+Chennai-dry,2026-03-05,13.0827,80.2707,0

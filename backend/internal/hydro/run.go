@@ -66,8 +66,37 @@ func simulate(in Inputs, sat, capMM, drainCapMM float64, steps int) *Result {
 	rainTotal := 0.0
 	rain24 := 0.0
 	thresholdHour := -1.0
+	prevCum := 0.0
 
-	horizons := map[int]bool{1: true, 3: true, 6: true, 12: true, 24: true}
+	// Depth map snapshots are kept at the 5 reportable horizons only;
+	// the timeline itself is hourly.
+	mapHorizons := map[int]bool{1: true, 3: true, 6: true, 12: true, 24: true}
+	reportHours := 24
+	if steps < reportHours {
+		reportHours = steps
+	}
+
+	// Fluvial inundation layer: GloFAS discharge above the bankfull
+	// reference (p95 of history) spreads floodwater into the terrain's
+	// depressions. Depth scales with the surge; the water recedes slowly
+	// when the stage falls. This is what makes river-driven events — where
+	// local rain may be zero — show up in the depth grid, chart and map.
+	riverP95 := 0.0
+	riverOK := in.River.Available && len(in.River.HistQ) >= 30
+	if riverOK {
+		riverP95 = percentileAt(in.River.HistQ, 0.95)
+	}
+	fluvialDepth := make([][]float64, n)
+	for i := range fluvialDepth {
+		fluvialDepth[i] = make([]float64, n)
+	}
+	fluvialTarget := func(h float64) float64 {
+		if !riverOK || riverP95 <= 0 {
+			return 0
+		}
+		excess := forecastQMaxAt(in.River, h)/riverP95 - 1.0
+		return math.Min(2.5, 1.2*math.Max(0, excess))
+	}
 
 	// ---- time-stepped simulation ----
 	for t := 0; t < steps; t++ {
@@ -117,10 +146,19 @@ func simulate(in Inputs, sat, capMM, drainCapMM float64, steps int) *Result {
 		for r := 0; r < n; r++ {
 			for c := 0; c < n; c++ {
 				d := in.Terrain.FlowDir[r][c]
-				// drainage (soil/urban drainage) removes up to drainCapM
-				drainLoss := math.Min(depth[r][c], drainCapM)
+				// Overland flow routes first: 60% of whatever is here
+				// moves downhill this hour.
+				movable := depth[r][c] * flowFrac
+				// drainage (soil/urban drainage) then removes up to
+				// drainCapM of what stays — but depressions have no
+				// gravity outlet, so water ponds there and persists
+				// (up to 95% less drainage at the strongest low points,
+				// ~0.5 mm/h residual infiltration under a pond).
+				drainLoss := math.Min(depth[r][c]-movable, drainCapM)
+				if lp := in.Terrain.LowPoint; lp != nil && len(lp) == n && len(lp[r]) == n {
+					drainLoss *= 1 - 0.95*clamp01(lp[r][c])
+				}
 				newDepth[r][c] -= drainLoss
-				movable := (depth[r][c] - drainLoss) * flowFrac
 				if d < 0 {
 					continue // depression: water accumulates
 				}
@@ -132,39 +170,86 @@ func simulate(in Inputs, sat, capMM, drainCapMM float64, steps int) *Result {
 				newDepth[nr][nc] += movable
 			}
 		}
-		depth = newDepth
-		// numerical safety: clamp tiny negatives
+		// Numerical safety: clamp tiny negatives, then apply depression
+		// storage. A cell can only hold so much water before the excess
+		// either spills downhill (flow cells) or spreads across the wider
+		// depression footprint / infiltrates (terminal sinks). Without this
+		// cap, repeated routing funnels a whole day's runoff into a handful
+		// of cells and produces absurd multi-meter depths.
 		for r := 0; r < n; r++ {
 			for c := 0; c < n; c++ {
-				if depth[r][c] < 0 {
-					depth[r][c] = 0
+				if newDepth[r][c] < 0 {
+					newDepth[r][c] = 0
+					continue
+				}
+				lp := 0.0
+				if in.Terrain.LowPoint != nil && len(in.Terrain.LowPoint) == n && len(in.Terrain.LowPoint[r]) == n {
+					lp = clamp01(in.Terrain.LowPoint[r][c])
+				}
+				storage := 0.05 + 0.30*lp // m: ground roughness + depression depth
+				if newDepth[r][c] <= storage {
+					continue
+				}
+				excess := newDepth[r][c] - storage
+				newDepth[r][c] = storage
+				d := in.Terrain.FlowDir[r][c]
+				if d < 0 {
+					continue // terminal sink: excess dissipates
+				}
+				nr, nc := r+dRow[d], c+dCol[d]
+				if nr < 0 || nr >= n || nc < 0 || nc >= n {
+					continue
+				}
+				newDepth[nr][nc] += excess
+			}
+		}
+		depth = newDepth
+
+		// Fluvial layer update: surge fills depressions quickly (the stage
+		// rises with the forecast), recedes slowly once it falls.
+		target := fluvialTarget(float64(t + 1))
+		if riverOK {
+			for r := 0; r < n; r++ {
+				for c := 0; c < n; c++ {
+					lp := 0.0
+					if in.Terrain.LowPoint != nil && len(in.Terrain.LowPoint) == n && len(in.Terrain.LowPoint[r]) == n {
+						lp = clamp01(in.Terrain.LowPoint[r][c])
+					}
+					f := target * lp * lp
+					if f > fluvialDepth[r][c] {
+						fluvialDepth[r][c] = f // stage rise: fast filling
+					} else if target < fluvialTarget(float64(t)) {
+						fluvialDepth[r][c] *= 0.85 // stage fall: slow recession
+					}
 				}
 			}
 		}
 
-		if h := float64(t + 1); horizons[int(h)] {
-			snap := snapshot(h, depth, cellArea)
-			res.DepthMaps = append(res.DepthMaps, snapshotMap(h, depth))
-			snap.Probability = horizonProbability(in, depth, h, sat, rain)
+		// Hourly timeline: each hour gets an instantaneous hazard rate
+		// (P flood starts this hour) and a cumulative probability built
+		// as the no-event-so-far product 1 - Π(1 - p_t), which is
+		// monotone by construction (plan §27).
+		if t < reportHours {
+			h := float64(t + 1)
+			hazard := horizonProbability(in, depth, h, sat, rain)
+			cum := 1 - (1-prevCum)*(1-hazard)
+			prevCum = cum
+			total := depth
+			if riverOK {
+				total = addGrids(depth, fluvialDepth)
+			}
+			snap := snapshot(h, total, cellArea)
+			snap.HazardRate = hazard
+			snap.Probability = cum
 			res.Timeline = append(res.Timeline, snap)
+			if mapHorizons[t+1] {
+				res.DepthMaps = append(res.DepthMaps, snapshotMap(h, total))
+			}
 			if thresholdHour < 0 && snap.MaxDepth >= FloodDepthThresholdM {
-				thresholdHour = h - 1 + 0.5
+				thresholdHour = h - 0.5
 			}
 		}
 	}
-
-	// Ensure all horizons exist even for short forecasts.
-	for _, h := range []float64{1, 3, 6, 12, 24} {
-		if h > float64(steps) {
-			res.Timeline = append(res.Timeline, HorizonPoint{
-				HorizonHours: h,
-				Probability:  horizonProbability(in, depth, h, sat, 0),
-			})
-		}
-	}
-	sort.Slice(res.Timeline, func(i, j int) bool {
-		return res.Timeline[i].HorizonHours < res.Timeline[j].HorizonHours
-	})
 
 	res.PeakRunoff = peakRunoff
 	res.TotalRunoffMM = totalRunoff
@@ -172,12 +257,33 @@ func simulate(in Inputs, sat, capMM, drainCapMM float64, steps int) *Result {
 	res.Rain24hMM = rain24
 	res.RainForecastTotalMM = rainTotal
 	res.RainMaxIntensityMMH = rainMax
-	res.DepthGrid = depth
+	if riverOK {
+		res.DepthGrid = addGrids(depth, fluvialDepth)
+	} else {
+		res.DepthGrid = depth
+	}
 	res.TimeToThresholdH = thresholdHour
 	res.MechanismProb = classifyMechanism(in, peakRunoff, rainMax)
 	res.Mechanism = argmaxMechanism(res.MechanismProb)
 	res.Factors = rankFactors(in, res, rainMax, peakRunoff)
 	return res
+}
+
+// addGrids returns a new grid with the element-wise sum a+b (used to
+// overlay the fluvial inundation layer on the pluvial depth grid).
+func addGrids(a, b [][]float64) [][]float64 {
+	n := len(a)
+	out := make([][]float64, n)
+	for r := range out {
+		out[r] = make([]float64, n)
+		for c := range out[r] {
+			out[r][c] = a[r][c]
+			if c < len(b[r]) {
+				out[r][c] += b[r][c]
+			}
+		}
+	}
+	return out
 }
 
 func snapshot(h float64, depth [][]float64, cellArea float64) HorizonPoint {
@@ -272,23 +378,18 @@ func horizonProbability(in Inputs, depth [][]float64, h float64, sat, rainAtH fl
 		}
 	}
 
-	// Saturation raises susceptibility.
-	satBoost := 0.15 * sat
+	// Saturation raises susceptibility multiplicatively: wet soil converts
+	// the same rain into more runoff. (An additive boost would act as a
+	// constant per-hour baseline hazard and accumulate over the cumulative
+	// timeline even with no rain at all.)
+	susc := 1 + 0.5*sat
 
 	p := 1 - (1-clamp01(pluvial))*(1-clamp01(fluvial))
-	p = clamp01(p + satBoost*(1-p))
-	return p
+	return clamp01(p * susc)
 }
 
 func forecastQAt(r RiverInfo, h float64) float64 {
-	if len(r.ForecastQ) == 0 {
-		return r.CurrentQ
-	}
-	idx := int(h / 24.0)
-	if idx >= len(r.ForecastQ) {
-		idx = len(r.ForecastQ) - 1
-	}
-	return r.ForecastQ[idx]
+	return interpDaily(r.CurrentQ, r.ForecastQ, h)
 }
 
 // forecastQMaxAt returns the ensemble-max discharge at the horizon, falling
@@ -297,11 +398,32 @@ func forecastQMaxAt(r RiverInfo, h float64) float64 {
 	if len(r.ForecastQMax) == 0 {
 		return forecastQAt(r, h)
 	}
-	idx := int(h / 24.0)
-	if idx >= len(r.ForecastQMax) {
-		idx = len(r.ForecastQMax) - 1
+	return interpDaily(r.CurrentQ, r.ForecastQMax, h)
+}
+
+// interpDaily linearly interpolates the daily forecast series at the
+// fractional day index h/24. Daily values are treated as day-start nodes:
+// within day 0 the series ramps from the latest observed discharge into the
+// forecast (day 0 itself interpolates toward day 1 when no observation is
+// available). Previously int(h/24) clamped every horizon within the first
+// day to the same value, freezing the fluvial signal across the timeline.
+func interpDaily(current float64, daily []float64, h float64) float64 {
+	if len(daily) == 0 {
+		return current
 	}
-	return r.ForecastQMax[idx]
+	x := h / 24.0
+	if x >= float64(len(daily)) {
+		return daily[len(daily)-1]
+	}
+	i := int(x)
+	frac := x - float64(i)
+	if i == 0 && current > 0 {
+		return current + (daily[0]-current)*frac
+	}
+	if i >= len(daily)-1 {
+		return daily[len(daily)-1]
+	}
+	return daily[i] + (daily[i+1]-daily[i])*frac
 }
 
 // sustainedSpate returns 1 when the river has been running persistently high
