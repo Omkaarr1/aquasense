@@ -37,7 +37,7 @@ type Geocoder struct {
 }
 
 func NewGeocoder() *Geocoder {
-	return &Geocoder{BaseURL: "https://geocoding-api.open-meteo.com/v1/search", Client: http.DefaultClient}
+	return &Geocoder{BaseURL: "https://geocoding-api.open-meteo.com/v1/search", Client: sharedHTTPClient}
 }
 
 func (g *Geocoder) Search(ctx context.Context, query string, count int) ([]GeocodeResult, error) {

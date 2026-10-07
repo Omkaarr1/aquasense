@@ -24,6 +24,7 @@ const LABELS: Record<string, string> = {
   drainage_sufficient: 'Drainage sufficient',
   onset_within_6h: 'Onset within 6h',
   onset_within_24h: 'Onset within 24h',
+  dominant_factor: 'Dominant factor',
 }
 
 const STAGE_HINTS: Record<string, string> = {
@@ -41,18 +42,17 @@ export default function JevPanel({ a }: { a: AnalysisResult }) {
   const jev = a.jev
 
   return (
-    <div className="card">
-      <h3>
-        Jev decision chain{' '}
-        <span style={{
-          textTransform: 'none', fontWeight: 600, fontSize: 11,
-          color: jev.available ? 'var(--teal)' : '#e5484d',
-        }}>
-          {jev.available ? `● typesafe/jev × ${jev.stages?.length ?? 0} calls` : '● fallback (physical model only)'}
+    <div className="panel">
+      <div className="panel-head">
+        <span className="panel-index">05</span>
+        <h3>Jev decision chain</h3>
+        <span className="panel-rule" />
+        <span className={`jev-status ${jev.available ? 'on' : 'off'}`}>
+          {jev.available ? `● typesafe/jev × ${jev.stages?.length ?? 0}` : '● fallback · physical model'}
         </span>
-      </h3>
+      </div>
 
-      <div className="jev-tabs">
+      <div className="jev-tabs" role="tablist">
         <button className={tab === 'chain' ? 'active' : ''} onClick={() => setTab('chain')}>Decision chain</button>
         <button className={tab === 'json' ? 'active' : ''} onClick={() => setTab('json')}>Raw JSON</button>
       </div>
@@ -63,8 +63,11 @@ export default function JevPanel({ a }: { a: AnalysisResult }) {
             <>
               <div className="stage-rail">
                 {jev.stages.map((s, i) => (
-                  <div key={s.name} className={`stage-node${i === openStage ? ' open' : ''}${s.error ? ' failed' : ''}`}
-                    onClick={() => setOpenStage(i)}>
+                  <div
+                    key={s.name}
+                    className={`stage-node${i === openStage ? ' open' : ''}${s.error ? ' failed' : ''}`}
+                    onClick={() => setOpenStage(i)}
+                  >
                     <div className="stage-dot">{s.error ? '!' : i + 1}</div>
                     <div>
                       <div className="stage-name">{s.name}</div>
@@ -81,14 +84,14 @@ export default function JevPanel({ a }: { a: AnalysisResult }) {
               )}
 
               {jev.usage && (
-                <div style={{ fontSize: 11.5, color: 'var(--text-dim)', marginTop: 8 }}>
-                  Chain total — input {jev.usage.input_tokens ?? 0}, output {jev.usage.output_tokens ?? 0} tokens
+                <div className="jev-usage">
+                  chain total — input {jev.usage.input_tokens ?? 0} · output {jev.usage.output_tokens ?? 0} tokens
                   across {jev.stages.length} calls
                 </div>
               )}
             </>
           ) : (
-            <p style={{ fontSize: 13, color: 'var(--text-dim)', margin: 0 }}>
+            <p className="jev-fallback">
               {jev.error ? `Jev unavailable: ${jev.error}` : 'No answers.'}
             </p>
           )}
@@ -96,7 +99,7 @@ export default function JevPanel({ a }: { a: AnalysisResult }) {
       )}
 
       {tab === 'json' && (
-        <div className="jev-json-list">
+        <div>
           {(jev.stages ?? []).map((s) => (
             <details key={s.name} className="jev-json-item">
               <summary>{s.name} — request & response</summary>
@@ -114,9 +117,9 @@ export default function JevPanel({ a }: { a: AnalysisResult }) {
 
 function StageAnswers({ stage }: { stage: JevStage }) {
   if (stage.error) {
-    return <p style={{ fontSize: 13, color: '#b23a3a' }}>Stage failed: {stage.error}</p>
+    return <p className="jev-fallback" style={{ color: '#a3323c' }}>Stage failed: {stage.error}</p>
   }
-  if (!stage.answers) return <p style={{ fontSize: 13, color: 'var(--text-dim)' }}>No answers.</p>
+  if (!stage.answers) return <p className="jev-fallback">No answers.</p>
   return (
     <div>
       {Object.entries(stage.answers).map(([k, ans]) => (
@@ -134,7 +137,6 @@ function AnswerRow({ name, ans }: { name: string; ans: JevAnswer }) {
   if (ans.type === 'noul') {
     mainLabel = ans.noul !== undefined ? `${Math.round(ans.noul * 100)}%` : '—'
     mainValue = ans.noul ?? 0
-    probs = [['yes', ans.noul ?? 0], ['no', 1 - (ans.noul ?? 0)]]
   } else if (ans.type === 'choice') {
     mainLabel = ans.choice ?? '—'
     probs = Object.entries(ans.probabilities ?? {})
@@ -150,9 +152,9 @@ function AnswerRow({ name, ans }: { name: string; ans: JevAnswer }) {
     <div className="answer-row">
       <div className="answer-head">
         <span>{name}</span>
-        <b style={{ textTransform: 'capitalize' }}>
+        <b>
           {mainLabel}
-          {conf && <small style={{ color: 'var(--text-dim)', fontWeight: 500 }}> · conf {conf}</small>}
+          {conf && <small> · conf {conf}</small>}
         </b>
       </div>
       <div className="prob-bar-track">
@@ -162,13 +164,11 @@ function AnswerRow({ name, ans }: { name: string; ans: JevAnswer }) {
         />
       </div>
       {probs.length > 0 && ans.type !== 'noul' && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 10px', marginTop: 5 }}>
+        <div className="answer-probs">
           {probs
             .sort((x, y) => y[1] - x[1])
             .map(([k, v]) => (
-              <small key={k} style={{ fontSize: 11, color: 'var(--text-dim)', textTransform: 'capitalize' }}>
-                {k} {Math.round(v * 100)}%
-              </small>
+              <small key={k}>{k} {Math.round(v * 100)}%</small>
             ))}
         </div>
       )}

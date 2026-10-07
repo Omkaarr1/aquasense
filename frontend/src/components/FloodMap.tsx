@@ -195,13 +195,13 @@ export default function FloodMap({ a }: { a: AnalysisResult }) {
     : 0
 
   return (
-    <div className="card viewport-card">
+    <div className="panel viewport-panel">
       <div className="viewport-toolbar">
-        <div style={{ fontWeight: 700 }}>
-          Flood map
-          <span style={{ color: 'var(--text-dim)', fontWeight: 500 }}> — predicted extent + observed imagery</span>
+        <div className="vt-title">
+          <b>02 · Flood map</b>
+          <span>predicted extent + observed imagery</span>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="vt-actions">
           <button
             className={`play-btn ${showObserved ? 'playing' : ''}`}
             onClick={() => setShowObserved((v) => !v)}

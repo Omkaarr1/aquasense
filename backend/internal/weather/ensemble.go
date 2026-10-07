@@ -38,7 +38,7 @@ type EnsembleClient struct {
 func NewEnsembleClient() *EnsembleClient {
 	return &EnsembleClient{
 		BaseURL: "https://ensemble-api.open-meteo.com/v1/ensemble",
-		Client:  http.DefaultClient,
+		Client:  sharedHTTPClient,
 		Model:   "icon_seamless",
 	}
 }

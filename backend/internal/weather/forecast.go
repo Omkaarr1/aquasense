@@ -52,6 +52,10 @@ type omResponse struct {
 	} `json:"minutely_15"`
 }
 
+// sharedHTTPClient bounds every Open-Meteo request so a stalled upstream
+// cannot hang the analyze pipeline indefinitely.
+var sharedHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
 // ForecastClient fetches hourly forecast data from Open-Meteo.
 type ForecastClient struct {
 	BaseURL string
@@ -59,7 +63,7 @@ type ForecastClient struct {
 }
 
 func NewForecastClient() *ForecastClient {
-	return &ForecastClient{BaseURL: "https://api.open-meteo.com/v1/forecast", Client: http.DefaultClient}
+	return &ForecastClient{BaseURL: "https://api.open-meteo.com/v1/forecast", Client: sharedHTTPClient}
 }
 
 // GetForecast returns the last 24h of observed rainfall plus 4 forecast days
@@ -170,7 +174,7 @@ type ArchiveClient struct {
 }
 
 func NewArchiveClient() *ArchiveClient {
-	return &ArchiveClient{BaseURL: "https://archive-api.open-meteo.com/v1/archive", Client: http.DefaultClient}
+	return &ArchiveClient{BaseURL: "https://archive-api.open-meteo.com/v1/archive", Client: sharedHTTPClient}
 }
 
 // GetHistorical fetches the last `days` days of daily data ending yesterday.

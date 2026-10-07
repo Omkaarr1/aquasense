@@ -47,7 +47,7 @@ type FloodClient struct {
 }
 
 func NewFloodClient() *FloodClient {
-	return &FloodClient{BaseURL: "https://flood-api.open-meteo.com/v1/flood", Client: http.DefaultClient}
+	return &FloodClient{BaseURL: "https://flood-api.open-meteo.com/v1/flood", Client: sharedHTTPClient}
 }
 
 // GetFlood fetches GloFAS river discharge for the most hydrologically

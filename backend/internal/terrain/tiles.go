@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"time"
 )
 
 // Grid is an elevation grid covering a small bounding box, rows top→bottom
@@ -31,7 +32,7 @@ type Fetcher struct {
 func NewFetcher() *Fetcher {
 	return &Fetcher{
 		BaseURL: "https://s3.amazonaws.com/elevation-tiles-prod/terrarium",
-		Client:  http.DefaultClient,
+		Client:  &http.Client{Timeout: 30 * time.Second},
 	}
 }
 
