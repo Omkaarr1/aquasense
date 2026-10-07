@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AnalysisResult } from '../lib/types'
 
 const SEV_COLORS: Record<string, string> = {
@@ -17,12 +17,19 @@ const ZONES: [number, number, string][] = [
 ]
 
 const CX = 110
-const CY = 112
-const R = 86
+const CY = 100
+const R_ZONE = 90 // thin outer severity band
+const R_ARC = 80 // thick inner value arc
+const NEEDLE_LEN = 58
+const NEEDLE_TAIL = 12
 
+// Polar point on the gauge dial: deg is measured clockwise from 12
+// o'clock (0% -> left, 50% -> top, 100% -> right). The arc, ticks,
+// labels AND the needle tip are all derived from this one function, so
+// the needle can never disagree with the arc or the displayed number.
 function polar(r: number, deg: number): [number, number] {
   const rad = (deg * Math.PI) / 180
-  return [CX + r * Math.cos(rad), CY - r * Math.sin(rad)]
+  return [CX + r * Math.sin(rad), CY - r * Math.cos(rad)]
 }
 
 function arcPath(r: number, a0: number, a1: number): string {
@@ -35,9 +42,26 @@ const p2a = (p: number) => -90 + p * 180
 
 function Gauge({ pct, color }: { pct: number; color: string }) {
   const [angle, setAngle] = useState(-90)
+  const angleRef = useRef(-90)
 
+  // Deterministic rAF sweep to the target angle. The needle position is
+  // computed from the same polar() as the arc (no CSS transform), so at
+  // rest it is geometrically identical to the arc end.
   useEffect(() => {
-    const raf = requestAnimationFrame(() => setAngle(p2a(pct)))
+    const target = p2a(pct)
+    const dur = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 900
+    const from = angleRef.current
+    const t0 = performance.now()
+    let raf = 0
+    const tick = (now: number) => {
+      const t = dur === 0 ? 1 : Math.min(1, (now - t0) / dur)
+      const e = 1 - (1 - t) ** 3
+      const a = from + (target - from) * e
+      angleRef.current = a
+      setAngle(a)
+      if (t < 1) raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
   }, [pct])
 
@@ -45,8 +69,8 @@ function Gauge({ pct, color }: { pct: number; color: string }) {
   for (let p = 0; p <= 100; p += 5) {
     const a = p2a(p)
     const major = p % 25 === 0
-    const [x0, y0] = polar(major ? 73 : 76, a)
-    const [x1, y1] = polar(81, a)
+    const [x0, y0] = polar(major ? 63 : 66, a)
+    const [x1, y1] = polar(72, a)
     ticks.push(
       <line
         key={p}
@@ -56,18 +80,23 @@ function Gauge({ pct, color }: { pct: number; color: string }) {
     )
   }
 
+  const [tipX, tipY] = polar(NEEDLE_LEN, angle)
+  const [tailX, tailY] = polar(-NEEDLE_TAIL, angle)
+
   return (
     <svg viewBox="0 0 220 158" role="img" aria-label={`Flood probability ${pct} percent`}>
-      <path d={arcPath(R, -90, 90)} className="gauge-track" stroke-width="7" fill="none" stroke-linecap="round" />
+      {/* outer severity band (thin, always fully visible) */}
       {ZONES.map(([from, to, c]) => (
-        <path key={c} d={arcPath(R, p2a(from), p2a(to))} className="gauge-zone" stroke={c} stroke-width="7" fill="none" />
+        <path key={c} d={arcPath(R_ZONE, p2a(from), p2a(to))} className="gauge-zone" stroke={c} stroke-width="3.5" fill="none" />
       ))}
+      {/* value track + value arc */}
+      <path d={arcPath(R_ARC, -90, 90)} className="gauge-track" stroke-width="10" fill="none" stroke-linecap="round" />
       {pct > 0 && (
         <path
-          d={arcPath(R, -90, Math.max(-90 + 0.01, p2a(pct)))}
+          d={arcPath(R_ARC, -90, Math.max(-90 + 0.01, p2a(pct)))}
           className="gauge-value-arc"
           stroke={color}
-          stroke-width="7"
+          stroke-width="10"
           fill="none"
           stroke-linecap="round"
         />
@@ -79,13 +108,11 @@ function Gauge({ pct, color }: { pct: number; color: string }) {
           <text key={p} x={x} y={y + 3} textAnchor="middle" className="gauge-label">{p}</text>
         )
       })}
-      <g
+      <line
         className="gauge-needle"
-        style={{ transform: `rotate(${angle}deg)`, transformOrigin: `${CX}px ${CY}px`, transformBox: 'view-box' }}
-      >
-        <line x1={CX} y1={CY} x2={CX} y2={CY - 66} stroke="var(--ink)" stroke-width="2.6" stroke-linecap="round" />
-      </g>
-      <circle cx={CX} cy={CY} r="5" fill="var(--ink)" />
+        x1={tailX} y1={tailY} x2={tipX} y2={tipY}
+      />
+      <circle cx={CX} cy={CY} r="5.5" fill="var(--surface)" stroke="var(--ink)" stroke-width="2" />
     </svg>
   )
 }

@@ -28,7 +28,6 @@
   --font-ui: 'Instrument Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', 'Cascadia Code', Consolas, monospace;
   --ease-out-5: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-needle: cubic-bezier(0.34, 1.35, 0.5, 1);
   color-scheme: light;
 }
 
@@ -633,12 +632,14 @@ body {
 
 .gauge-tick { stroke: var(--line); stroke-width: 1.4; }
 .gauge-tick-major { stroke: var(--ink-2); stroke-width: 1.8; }
-.gauge-zone { opacity: 0.28; }
+.gauge-zone { opacity: 0.85; }
 .gauge-track { stroke: var(--line-soft); }
-.gauge-value-arc { transition: stroke 0.4s ease; }
+.gauge-value-arc { transition: stroke 0.4s ease; filter: drop-shadow(0 1px 2px rgba(16, 36, 46, 0.18)); }
 
 .gauge-needle {
-  transition: transform 1.1s var(--ease-needle);
+  stroke: var(--ink);
+  stroke-width: 2.6;
+  stroke-linecap: round;
 }
 
 .gauge-label {
@@ -1173,7 +1174,11 @@ body {
 
 .floodmap .leaflet-container { font: inherit; }
 
-.leaflet-overlay-pane img.depth-overlay { mix-blend-mode: multiply; }
+.leaflet-overlay-pane img.terrain-hillshade,
+.leaflet-overlay-pane img.fluvial-wash,
+.leaflet-overlay-pane img.depth-overlay {
+  image-rendering: auto;
+}
 
 .leaflet-overlay-pane path.danger-pulse {
   animation: dangerPulse 1.6s ease-in-out infinite;
@@ -1264,10 +1269,10 @@ body {
   border-radius: 4px;
   background: linear-gradient(90deg,
     rgba(130, 205, 255, 0.35) 0%,
-    rgba(60, 160, 255, 0.55) 30%,
-    rgba(30, 110, 245, 0.7) 50%,
-    rgba(255, 170, 60, 0.8) 72%,
-    rgba(235, 60, 60, 0.85) 100%);
+    rgba(59, 130, 246, 0.55) 30%,
+    rgba(37, 99, 235, 0.68) 50%,
+    rgba(245, 158, 11, 0.78) 72%,
+    rgba(239, 68, 68, 0.85) 100%);
 }
 
 .legend-ticks {
@@ -1278,6 +1283,47 @@ body {
   color: var(--ink-dim);
   margin-top: 4px;
   font-weight: 500;
+}
+
+.legend-extra {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 12px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line-soft);
+}
+
+.legend-extra span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.lg {
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  border-top: 2px solid;
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+.lg-c15 { border-color: rgba(37, 99, 235, 0.9); }
+.lg-c30 { border-color: rgba(217, 119, 6, 0.95); }
+.lg-c60 { border-color: rgba(220, 38, 38, 0.95); }
+
+.lg-wash {
+  width: 12px;
+  height: 8px;
+  border: none;
+  border-radius: 2px;
+  background: rgba(220, 38, 38, 0.25);
+  box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.55);
 }
 
 .play-btn {
