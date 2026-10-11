@@ -68,9 +68,9 @@ FLOOD MAP + ALERT + EXPLANATION
                                         │
                                         v
 ┌────────────────────────── React + TypeScript frontend ────────────────────────────────┐
-│  SearchBox (geocode) ─► App state machine ─► 6 panels:                                │
-│  01 Risk assessment (gauge)   02 Flood map (Leaflet)   03 Probability timeline          │
-│  04 Contributing factors     05 JEV decision log       06 Data quality                 │
+│  SearchBox (geocode) ─► App state machine ─► console, all on one time cursor:         │
+│  Verdict (dial)   Flood map (MapLibre GL, 3D)   Time dock (scrubbable chart)           │
+│  01 Drivers  02 Rain & ground  03 River  04 Terrain section  05 JEV chain  06 Data    │
 └───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -80,9 +80,9 @@ FLOOD MAP + ALERT + EXPLANATION
 |---|---|
 | Backend | Go 1.25, standard library only (no web framework) |
 | Decision model | `typesafe/jev` via Command Code Provider API "System One" |
-| Frontend | React 19, TypeScript, Vite, Recharts, Leaflet |
+| Frontend | React 19, TypeScript, Vite, MapLibre GL JS (charts are hand-written SVG) |
 | Packaging | Single static binary (SPA embedded via `embed.FS`), 3-stage Docker build |
-| External data | Open-Meteo (forecast / archive / ensemble / flood / geocoding), AWS Terrarium elevation tiles, Esri World Imagery, NASA GIBS, OpenStreetMap tiles |
+| External data | Open-Meteo (forecast / archive / ensemble / flood / geocoding), AWS Terrarium elevation tiles, Esri World Imagery, OpenFreeMap vector tiles (OpenStreetMap data), EOX Sentinel-2 cloudless imagery |
 
 **Repository layout**
 
@@ -272,28 +272,40 @@ The result JSON contains: location, terrain (grid + flow direction + low-point m
 
 ## 11. Frontend
 
-A React 19 + TypeScript SPA (Vite), embedded into the Go binary at build time.
+A React 19 + TypeScript SPA (Vite), embedded into the Go binary at build time. The map is the stage and every hour-dependent view follows one shared **time cursor**.
 
-- **Boot sequence** → search with typeahead (ghost completion, keyboard navigation) or quick-picks.
-- **01 Risk assessment** — animated probability gauge (severity-colored value arc over risk-zone bands), location, severity badge, confidence/mechanism, key numbers (onset, depth, affected area, rain, soil, river utilization).
-- **02 Flood map** — Leaflet with layered rendering (§12).
-- **03 Probability timeline** — Recharts composed chart: cumulative probability area, per-hour hazard bars, max-depth line on a second axis, 50% reference line; ensemble badge when active.
-- **04 Contributing factors** — ranked list with weight bars.
-- **05 JEV decision log** — every round as a stage rail; expandable raw request/response JSON; token usage; fallback note when Jev is unavailable.
-- **06 Data quality** — per-source status chips (fresh/missing) with details.
+- **Themes** — dark and light, toggled from the top bar. The first visit follows the OS preference; the choice is remembered. CSS custom properties carry almost everything; the map is re-skinned in place (same layers, other palette), and the depth ramp, contours and runoff trails have a variant per theme.
+
+- **Landing** — boot sequence, then a hero with the search box (typeahead with ghost completion and keyboard navigation), "Use my location" (browser geolocation) and quick-picks, over an ambient runoff-particle backdrop.
+- **Verdict** (left of the map) — liquid-fill probability dial coloured by severity, severity pill, a four-line brief (mechanism, onset, peak water and when, confidence) and a stacked bar of the mechanism probabilities (pluvial / fluvial / flash / compound / none).
+- **Flood map** — MapLibre GL with layered rendering (§12). Lazy-loaded, so the landing view does not pay for it.
+- **Time dock** — one hand-written SVG chart that doubles as the scrubber: cumulative probability area, per-hour hazard bars, deepest-water line on a second axis with the 15 cm flood threshold marked, diamonds at the depth-map snapshot horizons. Drag, click or use the arrow keys (`role="slider"`); play sweeps the window in ~10 s. Readouts beside it show probability, hazard, deepest water and flooded area at the cursor, with the local wall-clock time.
+- **01 What is driving it** — contributing factors, strongest first, with weight meters.
+- **02 Rain & ground** — observed and forecast rainfall, peak intensity, trend; soil-saturation and sealed-surface tanks.
+- **03 River** — channel gauge of forecast peak discharge against the bankfull (1-in-2-year) reference, current/peak discharge, spate days.
+- **04 Terrain section** — west–east elevation profile through the location, with the water modelled along that line at the cursor drawn as a colour strip (true-scale water would be invisible against the relief).
+- **05 JEV decision chain** — every round as a stage rail with its answers; raw request/response JSON; token usage. When Jev did not run, the panel says so and shows the rounds it would have run.
+- **06 Data behind this** — per-source status (live / stale / missing) with origin and detail.
+
+Between the model's depth snapshots (+1/+3/+6/+12/+24 h) the map and section show a per-cell linear blend of the two neighbouring snapshots.
 
 ---
 
 ## 12. Flood Map Rendering
 
-The map composes several layers over OpenStreetMap tiles:
+The map is MapLibre GL JS over OpenFreeMap vector tiles, drawn in a custom quiet style (night or daylight palette) so the only saturated colour is predicted water. From the bottom up:
 
-1. **Terrain hillshade** — computed client-side from the 96×96 elevation grid (Lambertian shading, light from NW at 45°), rendered as a subtle relief underlay so users can *see why* water pools where it does.
-2. **Predicted water depth** — the selected horizon's depth grid, rendered to a canvas with **bilinear interpolation** and a continuous depth→color ramp (transparent < 2 cm → light blue → deep blue → amber → red), so the flood extent reads as a smooth probabilistic field instead of blocky pixels.
-3. **Depth contours** — marching-squares isolines at the 15 cm (flood threshold), 30 cm and 60 cm severity bands, drawn over the field like a real inundation map.
-4. **Fluvial exposure wash** — when river utilization ≥ 0.8, the terrain's low-point map is rendered as a soft red wash (alpha scaled by the forecast surge) with a dashed boundary, marking depressions exposed to river overflow — instead of crude giant circles.
-5. **Impact-zone markers** — wet cells are clustered into 8-connected components; each zone becomes a compact severity-colored marker (centroid + extent, worst-first, capped) with a tooltip: horizon, severity, max depth, area.
-6. **Location pin** + time controls: a horizon slider (+1/+3/+6/+12/+24 h), a play button cycling horizons, and an "Observed" toggle overlaying NASA GIBS MODIS true-color imagery from yesterday.
+1. **Basemap** — land, water, roads and buildings in the console palette; an optional **Sentinel-2 cloudless** imagery layer ("Satellite").
+2. **Terrain** — AWS Terrarium tiles as a hillshade layer and, in 3D view, as a real terrain mesh (exaggerated in flat cities so relief still reads). The overlays below are draped over it.
+3. **River exposure wash** — when river utilization ≥ 0.8, the blurred low-point map is rendered as a soft violet wash (alpha scaled by the forecast surge) with a dashed boundary, marking ground exposed to river overflow.
+4. **Predicted water depth** — the depth grid at the time cursor, painted one pixel per cell and upscaled bilinearly, with a continuous depth→colour ramp (transparent < 2 cm → cyan → blue → violet → rose).
+5. **Depth contours** — marching-squares isolines at the 15 cm (flood threshold), 30 cm and 60 cm bands.
+6. **Runoff paths** — particles advected down the smoothed elevation gradient. They show where the terrain sends water (channels converge, basins end trails); they are not a hydrodynamic simulation.
+7. **3D buildings** — extruded from the vector tiles' building heights.
+8. **Domain frame** — everything outside the analysed square is dimmed and the square is outlined, so it is clear where the prediction applies.
+9. **Markers** — the location beacon; **impact zones** (wet cells clustered into 8-connected components, worst first, labelled with their max depth); river-exposure anchors.
+
+Controls: 3D/2D, Map/Satellite, per-layer toggles, and a **probe** — hover any cell for its water depth at the cursor, elevation, ground type and a depth sparkline across the snapshots; click to pin it.
 
 ---
 

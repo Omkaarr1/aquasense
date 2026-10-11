@@ -115,7 +115,7 @@ export function extractDangerZones(
 export function zoneTooltip(z: DangerZone, horizonHours: number): string {
 	const cm = Math.round(z.maxDepth * 100)
 	const area = z.areaHa >= 1 ? `${z.areaHa.toFixed(1)} ha` : `${Math.round(z.areaHa * 100)} a`
-	return `+${Math.round(horizonHours)}h · ${SEVERITY_STYLE[z.severity].label} · max ${cm} cm · ${area}`
+	return `+${Number.isInteger(horizonHours) ? horizonHours : horizonHours.toFixed(1)}h · ${SEVERITY_STYLE[z.severity].label} · max ${cm} cm · ${area}`
 }
 
 // River-driven (fluvial) threat: GloFAS discharge can't be rasterized by the

@@ -5,13 +5,23 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="AquaSense — real-time flood prediction and risk assessment. Live rainfall, terrain, river discharge and a JEV decision loop fused into a calibrated flood probability." />
-    <meta name="theme-color" content="#f4f8fa" />
+    <meta name="theme-color" content="#060b11" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <script>
+      // Pick the theme before first paint: saved choice, else the OS preference.
+      (function () {
+        var t = null
+        try { t = localStorage.getItem('aquasense-theme') } catch (e) {}
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+        document.documentElement.dataset.theme = t
+        if (t === 'light') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f1f5f7')
+      })()
+    </script>
     <title>AquaSense — Real-time Flood Risk Intelligence</title>
   </head>
   <body>

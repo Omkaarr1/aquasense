@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { AnalysisResult, JevAnswer, JevStage } from '../lib/types'
+import { Panel } from './Insights'
 
 const LABELS: Record<string, string> = {
   flood_likely: 'Flood likely?',
@@ -29,95 +30,113 @@ const LABELS: Record<string, string> = {
 
 const STAGE_HINTS: Record<string, string> = {
   'Situation assessment': 'What is driving the risk?',
-  'Impact analysis': 'Impact deep-dive — JEV picks what to examine next',
+  'Impact analysis': 'Impact deep-dive — Jev picks what to examine next',
   'Final synthesis': 'Reconciles all rounds into the final call',
-  'Focused deep-dive': 'Follow-up on the factor JEV flagged as most uncertain',
+  'Focused deep-dive': 'Follow-up on the factor Jev flagged as most uncertain',
+  'Probability re-sample': 'Independent re-draw of the final probability',
 }
+
+// Loop-mode deep dives are named "Focused deep-dive: <focus>".
+const stageHint = (name: string) => STAGE_HINTS[name.split(':')[0].replace(/ \d+\/\d+$/, '')] ?? ''
+
+// Jev answers with snake_case option ids.
+const pretty = (s: string) => s.replace(/_/g, ' ')
+
+// Shown, dimmed, when the loop did not run: what it would have added.
+const GHOST_STAGES = ['Situation assessment', 'Impact analysis', 'Final synthesis']
 
 type Tab = 'chain' | 'json'
 
 export default function JevPanel({ a }: { a: AnalysisResult }) {
   const [tab, setTab] = useState<Tab>('chain')
-  const [openStage, setOpenStage] = useState<number>(a.jev.stages ? a.jev.stages.length - 1 : 0)
   const jev = a.jev
+  const stages = jev.stages ?? []
+  const [openStage, setOpenStage] = useState<number>(Math.max(0, stages.length - 1))
 
   return (
-    <div className="panel">
-      <div className="panel-head">
-        <span className="panel-index">05</span>
-        <h3>Jev decision chain</h3>
-        <span className="panel-rule" />
+    <Panel
+      index="05"
+      title="Jev decision chain"
+      className="span-7"
+      note={
         <span className={`jev-status ${jev.available ? 'on' : 'off'}`}>
-          {jev.available ? `● typesafe/jev × ${jev.stages?.length ?? 0}` : '● fallback · physical model'}
+          {jev.available ? `typesafe/jev · ${stages.length} rounds` : 'not used for this run'}
         </span>
-      </div>
+      }
+    >
+      {stages.length === 0 ? (
+        <div className="jev-off">
+          <b>This outlook comes straight from the physical model.</b>
+          <p>
+            {jev.error
+              ? `The Jev decision loop could not be reached (${jev.error}), so nothing was re-weighed.`
+              : 'The Jev decision loop was not run, so the probability, severity and mechanism above are the hydrology model\u2019s own.'}
+          </p>
+          <ol className="jev-ghost" aria-label="Rounds the decision loop runs when it is enabled">
+            {GHOST_STAGES.map((name, i) => (
+              <li key={name}>
+                <span>{String(i + 1).padStart(2, '0')}</span>
+                <b>{name}</b>
+                <p>{STAGE_HINTS[name]}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : (
+        <>
+          <div className="jev-tabs" role="tablist">
+            <button role="tab" aria-selected={tab === 'chain'} className={tab === 'chain' ? 'active' : ''} onClick={() => setTab('chain')}>Decision chain</button>
+            <button role="tab" aria-selected={tab === 'json'} className={tab === 'json' ? 'active' : ''} onClick={() => setTab('json')}>Raw JSON</button>
+          </div>
 
-      <div className="jev-tabs" role="tablist">
-        <button className={tab === 'chain' ? 'active' : ''} onClick={() => setTab('chain')}>Decision chain</button>
-        <button className={tab === 'json' ? 'active' : ''} onClick={() => setTab('json')}>Raw JSON</button>
-      </div>
-
-      {tab === 'chain' && (
-        <div>
-          {jev.stages && jev.stages.length > 0 ? (
-            <>
+          {tab === 'chain' && (
+            <div className="jev-chain">
               <div className="stage-rail">
-                {jev.stages.map((s, i) => (
-                  <div
-                    key={s.name}
+                {stages.map((s, i) => (
+                  <button
+                    key={`${s.name}-${i}`}
                     className={`stage-node${i === openStage ? ' open' : ''}${s.error ? ' failed' : ''}`}
+                    aria-pressed={i === openStage}
                     onClick={() => setOpenStage(i)}
                   >
-                    <div className="stage-dot">{s.error ? '!' : i + 1}</div>
-                    <div>
-                      <div className="stage-name">{s.name}</div>
-                      <div className="stage-hint">{STAGE_HINTS[s.name] ?? ''}</div>
-                    </div>
-                  </div>
+                    <span className="stage-dot">{s.error ? '!' : i + 1}</span>
+                    <span>
+                      <span className="stage-name">{pretty(s.name)}</span>
+                      <span className="stage-hint">{stageHint(s.name)}</span>
+                    </span>
+                  </button>
                 ))}
               </div>
-
-              {jev.stages[openStage] && (
-                <div className="stage-detail">
-                  <StageAnswers stage={jev.stages[openStage]} />
-                </div>
-              )}
-
-              {jev.usage && (
-                <div className="jev-usage">
-                  chain total — input {jev.usage.input_tokens ?? 0} · output {jev.usage.output_tokens ?? 0} tokens
-                  across {jev.stages.length} calls
-                </div>
-              )}
-            </>
-          ) : (
-            <p className="jev-fallback">
-              {jev.error ? `Jev unavailable: ${jev.error}` : 'No answers.'}
-            </p>
+              <div className="stage-detail">
+                {stages[openStage] && <StageAnswers stage={stages[openStage]} />}
+                {jev.usage && (
+                  <div className="jev-usage">
+                    {jev.usage.input_tokens ?? 0} in · {jev.usage.output_tokens ?? 0} out tokens across {stages.length} calls
+                  </div>
+                )}
+              </div>
+            </div>
           )}
-        </div>
-      )}
 
-      {tab === 'json' && (
-        <div>
-          {(jev.stages ?? []).map((s) => (
-            <details key={s.name} className="jev-json-item">
-              <summary>{s.name} — request & response</summary>
-              <pre className="jev-pre">{JSON.stringify({ request: s.request, response: s.response, error: s.error }, null, 2)}</pre>
-            </details>
-          ))}
-          {(!jev.stages || jev.stages.length === 0) && (
-            <pre className="jev-pre">{JSON.stringify({ note: 'Jev not called', error: jev.error }, null, 2)}</pre>
+          {tab === 'json' && (
+            <div>
+              {stages.map((s, i) => (
+                <details key={`${s.name}-${i}`} className="jev-json-item">
+                  <summary>{s.name} — request &amp; response</summary>
+                  <pre className="jev-pre">{JSON.stringify({ request: s.request, response: s.response, error: s.error }, null, 2)}</pre>
+                </details>
+              ))}
+            </div>
           )}
-        </div>
+        </>
       )}
-    </div>
+    </Panel>
   )
 }
 
 function StageAnswers({ stage }: { stage: JevStage }) {
   if (stage.error) {
-    return <p className="jev-fallback" style={{ color: '#a3323c' }}>Stage failed: {stage.error}</p>
+    return <p className="jev-fallback failed">Stage failed: {stage.error}</p>
   }
   if (!stage.answers) return <p className="jev-fallback">No answers.</p>
   return (
@@ -153,7 +172,7 @@ function AnswerRow({ name, ans }: { name: string; ans: JevAnswer }) {
       <div className="answer-head">
         <span>{name}</span>
         <b>
-          {mainLabel}
+          {pretty(mainLabel)}
           {conf && <small> · conf {conf}</small>}
         </b>
       </div>
@@ -168,7 +187,7 @@ function AnswerRow({ name, ans }: { name: string; ans: JevAnswer }) {
           {probs
             .sort((x, y) => y[1] - x[1])
             .map(([k, v]) => (
-              <small key={k}>{k} {Math.round(v * 100)}%</small>
+              <small key={k}>{pretty(k)} {Math.round(v * 100)}%</small>
             ))}
         </div>
       )}

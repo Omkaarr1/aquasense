@@ -4,9 +4,10 @@ import type { GeocodeResult } from '../lib/types'
 
 interface Props {
   onSelect: (loc: GeocodeResult) => void
+  autoFocus?: boolean
 }
 
-export default function SearchBox({ onSelect }: Props) {
+export default function SearchBox({ onSelect, autoFocus = false }: Props) {
   const [q, setQ] = useState('')
   const [results, setResults] = useState<GeocodeResult[]>([])
   const [open, setOpen] = useState(false)
@@ -16,24 +17,33 @@ export default function SearchBox({ onSelect }: Props) {
   const justSelected = useRef(false)
 
   useEffect(() => {
+    if (autoFocus && window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus()
+  }, [autoFocus])
+
+  const onChange = (value: string) => {
+    setQ(value)
+    if (value.trim().length < 2) {
+      abortRef.current?.abort()
+      setResults([])
+      setOpen(false)
+    }
+  }
+
+  useEffect(() => {
     // After picking a result the input text changes, which would re-trigger
     // the search and re-open the dropdown — swallow that one pass.
     if (justSelected.current) {
       justSelected.current = false
-      setResults([])
-      setOpen(false)
       return
     }
-    if (q.trim().length < 2) {
-      setResults([])
-      setOpen(false)
-      return
-    }
+    if (q.trim().length < 2) return
     const t = setTimeout(async () => {
       abortRef.current?.abort()
-      abortRef.current = new AbortController()
+      const ctl = new AbortController()
+      abortRef.current = ctl
       try {
-        const res = await geocode(q, abortRef.current.signal)
+        const res = await geocode(q, ctl.signal)
+        if (ctl.signal.aborted) return
         setResults(res)
         setHighlight(0)
         setOpen(res.length > 0)
@@ -56,6 +66,7 @@ export default function SearchBox({ onSelect }: Props) {
 
   const pick = (r: GeocodeResult) => {
     justSelected.current = true
+    abortRef.current?.abort()
     setOpen(false)
     setResults([])
     setQ(r.name)
@@ -115,7 +126,8 @@ export default function SearchBox({ onSelect }: Props) {
           className="search-input"
           placeholder="Search any place — city, town, village…"
           value={q}
-          onChange={(e) => setQ(e.target.value)}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label="Search for a place"
           onFocus={() => results.length > 0 && setOpen(true)}
           onBlur={() => setTimeout(() => setOpen(false), 150)}
           onKeyDown={onKeyDown}
